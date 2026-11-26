@@ -82,13 +82,15 @@ public sealed class DailyFolderTests : IDisposable
     }
 
     [Fact]
-    public void 空のフォルダの削除は設定で有効にしたときだけ行う()
+    public void 空のフォルダの削除は既定で有効で_無効のときは削除しない()
     {
+        Assert.True(_options.DeleteEmptyFolders);
         Create("2026-10-18");
         var cleaner = new EmptyFolderCleaner(
             _folders, new StaticOptionsMonitor<DailyFolderOptions>(_options),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<EmptyFolderCleaner>.Instance);
 
+        _options.DeleteEmptyFolders = false;
         cleaner.Clean();
         Assert.True(Directory.Exists(Path.Combine(_options.Root, "2026-10-18")));
 

@@ -16,7 +16,7 @@ public sealed class DailyFolderOptions
     public int RetentionDays { get; set; } = 30;
 
     [Display(Name = "空のフォルダを削除", Description = "過去の空のフォルダを自動で削除", Order = 3)]
-    public bool DeleteEmptyFolders { get; set; }
+    public bool DeleteEmptyFolders { get; set; } = true;
 
     /// <summary>
     /// 既定の置き場所は、ドキュメントのフォルダの中の Daily。ホームの直下は散らかさない。
