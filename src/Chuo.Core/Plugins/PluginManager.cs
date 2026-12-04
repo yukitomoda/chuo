@@ -94,7 +94,7 @@ public sealed class PluginManager(
     }
 
     /// <summary>設定の有効と無効に合わせて、プラグインを読み込むかアンロードする。</summary>
-    internal async Task ApplyEnabledAsync()
+    public async Task ApplyEnabledAsync()
     {
         var changed = false;
         await _gate.WaitAsync();

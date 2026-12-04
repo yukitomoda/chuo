@@ -16,8 +16,8 @@
 }
 ```
 
-- `hostApi` は `HostApi.Version`（今は 1.4）と比べる。`1.x` と `1` はメジャーが同じなら、`1.1` はさらにホストのマイナーが 1 以上なら読み込む。
-- API を足したらマイナーを、互換性のない変更をしたらメジャーを上げる。1.1 では `IShell.RunAsAdministrator` と `ItemAction.Kind` を、1.2 では `ResultItem.Completion` を、1.3 ではプロバイダの属性の `Title` を、1.4 では `INotifier` を足した。
+- `hostApi` は `HostApi.Version`（今は 1.5）と比べる。`1.x` と `1` はメジャーが同じなら、`1.1` はさらにホストのマイナーが 1 以上なら読み込む。
+- API を足したらマイナーを、互換性のない変更をしたらメジャーを上げる。1.1 では `IShell.RunAsAdministrator` と `ItemAction.Kind` を、1.2 では `ResultItem.Completion` を、1.3 ではプロバイダの属性の `Title` を、1.4 では `INotifier` を、1.5 では `[Portable]` と `[NonPortable]` を足した。
 
 ## プロバイダの宣言
 
@@ -122,3 +122,4 @@ public sealed class ShortcutsPlugin : IChuoPlugin
   - `settings.json` には、要素ごとにオブジェクトとして保存する（例：`"folders": [{ "path": "C:\\Tools", "includeSubfolders": false }]`）。
 - **リストの既定値は空にする。** 構成のバインドは既存のリストに値を追加するので、既定値を入れると設定の値がその後ろに足されてしまう。
 - キーワードと全体検索に含めるかの上書きは、ホストがすべてのプロバイダについて画面に出す。プラグインの設定に含める必要はない。
+- 設定のエクスポート／インポートでは、`[FolderPath]` / `[FilePath]` が付いたプロパティ（およびそれらを含む `List<T>`）と `[NonPortable]` を付けたプロパティは自動で対象外（非可搬）になる。パスでも可搬に含めたいプロパティには `[Portable]` を付ける。

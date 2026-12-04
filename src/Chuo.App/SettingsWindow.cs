@@ -190,6 +190,9 @@ public sealed class SettingsWindow : Window
             panel.Children.Add(CreateField(field, window, $"{ChuoSettings.WindowSection}:{field.Key}"));
         }
 
+        panel.Children.Add(SectionHeading("設定のインポート・エクスポート"));
+        panel.Children.Add(CreatePortability());
+
         panel.Children.Add(SectionHeading("ログ"));
         var directory = ChuoPaths.LogDirectory;
         var path = new SelectableTextBlock { Text = directory, TextWrapping = TextWrapping.Wrap };
@@ -283,6 +286,103 @@ public sealed class SettingsWindow : Window
         var open = new Button { Content = "スキンのフォルダを開く" };
         open.Click += (_, _) => Run("スキンのフォルダを開けなかった", () => _shell.Open(_skins.EnsureDirectory()));
         return Labeled("スキン", null, new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { combo, open } });
+    }
+
+    /// <summary>可搬な設定のエクスポートとインポート（設計 9.1）。</summary>
+    private Control CreatePortability()
+    {
+        var export = new Button { Content = "エクスポート…" };
+        export.Click += async (_, _) => await ExportSettingsAsync();
+        var import = new Button { Content = "インポート…" };
+        import.Click += async (_, _) => await ImportSettingsAsync();
+        return new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { export, import } };
+    }
+
+    private async Task ExportSettingsAsync()
+    {
+        var targets = SettingsPortability.DescribeExportTargets(_plugins.Plugins);
+        if (await SettingsPortabilityDialog.ChooseAsync(this, "設定のエクスポート", "エクスポート…", targets) is not { } selection)
+        {
+            return;
+        }
+        try
+        {
+            var file = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+            {
+                Title = "設定を保存",
+                SuggestedFileName = "chuo-settings.json",
+                DefaultExtension = "json",
+                FileTypeChoices = [new FilePickerFileType("JSON") { Patterns = ["*.json"] }],
+            });
+            if (file is null)
+            {
+                return;
+            }
+            var json = SettingsPortability.Export(selection, _configuration, _plugins.Plugins, _preferences);
+            await using var stream = await file.OpenWriteAsync();
+            stream.SetLength(0);
+            await using var writer = new StreamWriter(stream);
+            await writer.WriteAsync(json);
+            ShowInfo("設定をエクスポートした");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "設定をエクスポートできなかった");
+            ShowError($"エクスポートできなかった: {ex.Message}");
+        }
+    }
+
+    private async Task ImportSettingsAsync()
+    {
+        try
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "設定ファイルを選ぶ",
+                AllowMultiple = false,
+                FileTypeFilter = [new FilePickerFileType("JSON") { Patterns = ["*.json", "*.jsonc"] }],
+            });
+            if (files.FirstOrDefault() is not { } file)
+            {
+                return;
+            }
+            string json;
+            await using (var stream = await file.OpenReadAsync())
+            using (var reader = new StreamReader(stream))
+            {
+                json = await reader.ReadToEndAsync();
+            }
+
+            var package = SettingsPortability.Parse(json);
+            var targets = SettingsPortability.DescribeImportTargets(package, _plugins.Plugins);
+            if (await SettingsPortabilityDialog.ChooseAsync(this, "設定のインポート", "インポート", targets) is not { } selection)
+            {
+                return;
+            }
+
+            await SettingsPortability.ImportAsync(
+                package,
+                selection,
+                _store,
+                () => _plugins.Plugins,
+                _preferences,
+                async () =>
+                {
+                    (_configuration as IConfigurationRoot)?.Reload();
+                    await _plugins.ApplyEnabledAsync();
+                });
+
+            (_configuration as IConfigurationRoot)?.Reload();
+            await _plugins.ApplyEnabledAsync();
+            ShowGeneral();
+            RefreshPlugins();
+            ShowInfo("設定をインポートした");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "設定をインポートできなかった");
+            ShowError($"インポートできなかった: {ex.Message}");
+        }
     }
 
     /// <summary>今の版と、更新の確認と実行（要件定義書 10 章）。インストーラーで入れたときだけ更新できる。</summary>

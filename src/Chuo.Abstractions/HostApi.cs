@@ -7,6 +7,7 @@ public static class HostApi
     /// 1.1：<see cref="IShell.RunAsAdministrator"/>、<see cref="ItemAction.Kind"/>。
     /// 1.2：<see cref="ResultItem.Completion"/>。
     /// 1.3：プロバイダの属性の <c>Title</c>。
-    /// 1.4：<see cref="INotifier"/>。</summary>
-    public static readonly Version Version = new(1, 4);
+    /// 1.4：<see cref="INotifier"/>。
+    /// 1.5：<see cref="PortableAttribute"/>、<see cref="NonPortableAttribute"/>。</summary>
+    public static readonly Version Version = new(1, 5);
 }

@@ -33,3 +33,18 @@ public sealed class FolderPathAttribute : Attribute;
 /// <summary>string または <c>List&lt;string&gt;</c> のプロパティが、ファイルのパスであることを示す。設定画面にファイルの選択を出す。</summary>
 [AttributeUsage(AttributeTargets.Property)]
 public sealed class FilePathAttribute : Attribute;
+
+/// <summary>
+/// 環境依存（可搬でない）設定であることを示す。設定のエクスポート対象から除外され、インポート時も上書きしない。
+/// <see cref="FolderPathAttribute"/> や <see cref="FilePathAttribute"/> が付いた項目（およびそれらを含むリスト）は、
+/// この属性がなくても既定で可搬でないとみなす。
+/// </summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class NonPortableAttribute : Attribute;
+
+/// <summary>
+/// 可搬な設定であることを明示する。<see cref="FolderPathAttribute"/> や <see cref="FilePathAttribute"/> が付いていても
+/// エクスポート対象に含めたいときに使う。
+/// </summary>
+[AttributeUsage(AttributeTargets.Property)]
+public sealed class PortableAttribute : Attribute;

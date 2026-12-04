@@ -289,6 +289,13 @@ GNOME の Wayland では、アプリ側からはホットキーの登録、フ�
 | Linux | `~/.config/chuo/` | `~/.local/share/chuo/` |
 | Windows | `%APPDATA%\chuo\` | `%APPDATA%\chuo\` |
 
+### 9.1 設定のインポート・エクスポート
+
+- エクスポートファイルは 1 つの JSON（`formatVersion: 1`）とする。本体（`general`：ホットキー、表示件数、スキン、IME、表示する画面）、プラグインごとの設定（`plugins.<id>`：有効/無効、プロバイダのキーワードと全体検索、可搬な `settings`）、および任意の項目設定（`items`：`items.json` の内容、既定オフ）を収める。
+- 可搬性の判定は `SettingsSchema` で行う。`[FolderPath]` / `[FilePath]` が付いた項目（およびそれらを含む `List<T>`）と `[NonPortable]` が付いた項目を非可搬とし、それ以外を既定で可搬とする（`[Portable]` で上書きできる）。本体の自動起動と `rendering` は非可搬とする。
+- 設定画面の「一般」から「エクスポート…」「インポート…」を開き、ダイアログで一般・各プラグイン・項目をチェックボックスで選ぶ。未導入のプラグインはインポート対象外として表示する。
+- インポート時は `SettingsStore.SetMany` で選択した可搬キーだけを `settings.json` にアトミックにマージし、非可搬なキー（インポートファイルに紛れていても無視）と未選択の項目は維持する。`items` は既存の別項目を残しつつ `ItemPreferences.MergeJson` でマージする。
+
 ## 10. インストール
 
 | 処理 | Windows | Linux |

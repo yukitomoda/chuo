@@ -117,6 +117,35 @@ public sealed class ItemPreferences : IDisposable
         });
     }
 
+    /// <summary>現在の <c>items.json</c> の内容をコピーして返す（エクスポート用）。</summary>
+    public JsonObject ExportJson()
+    {
+        lock (_gate)
+        {
+            return (JsonObject)(TryRead() ?? new JsonObject(NodeOptions)).DeepClone();
+        }
+    }
+
+    /// <summary>インポートした項目の設定を既存の <c>items.json</c> にマージする（既存の別項目は消さない）。</summary>
+    public void MergeJson(JsonObject imported)
+    {
+        lock (_gate)
+        {
+            var root = TryRead() ?? throw new InvalidDataException($"{_path} を読めないので、書き込まない");
+            foreach (var (globalId, node) in imported)
+            {
+                if (node is not JsonObject entry || entry.Count == 0)
+                {
+                    continue;
+                }
+                root[globalId] = entry.DeepClone();
+            }
+            JsonFile.WriteAtomic(_path, root);
+            Apply(root);
+        }
+        Changed?.Invoke();
+    }
+
     private void Update(string globalId, Action<JsonObject> change)
     {
         lock (_gate)

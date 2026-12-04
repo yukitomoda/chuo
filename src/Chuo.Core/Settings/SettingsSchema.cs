@@ -34,10 +34,12 @@ public enum SettingKind
 /// </param>
 /// <param name="ItemFields"><see cref="SettingKind.ObjectList"/> の要素の入力欄。</param>
 /// <param name="ChoiceLabels">列挙型の値の表示名（<c>[Display(Name)]</c>、なければ名前）。<see cref="Choices"/> と同じ順。</param>
+/// <param name="IsPortable">設定のエクスポート／インポートの対象（可搬な設定）にするか。</param>
 public sealed record SettingField(
     string Key, string DisplayName, string? Description, int Order, SettingKind Kind,
     double? Minimum, double? Maximum, IReadOnlyList<string> Choices, object? DefaultValue,
-    IReadOnlyList<SettingField>? ItemFields = null, IReadOnlyList<string>? ChoiceLabels = null)
+    IReadOnlyList<SettingField>? ItemFields = null, IReadOnlyList<string>? ChoiceLabels = null,
+    bool IsPortable = true)
 {
     /// <summary>選択肢の値の位置。大文字と小文字は区別しない（構成のバインドと同じ）。なければ -1。</summary>
     public int ChoiceIndex(object? value) =>
@@ -161,6 +163,7 @@ public static class SettingsSchema
             var display = property.GetCustomAttribute<DisplayAttribute>();
             var range = property.GetCustomAttribute<RangeAttribute>();
             var value = property.GetValue(defaults);
+            var itemFieldList = itemFields?.Select(p => p.Field).ToList();
             fields.Add((new SettingField(
                 Key: char.ToLowerInvariant(property.Name[0]) + property.Name[1..],
                 DisplayName: display?.GetName() ?? property.Name,
@@ -171,11 +174,33 @@ public static class SettingsSchema
                 Maximum: range is null ? null : Convert.ToDouble(range.Maximum, CultureInfo.InvariantCulture),
                 Choices: property.PropertyType.IsEnum ? Enum.GetNames(property.PropertyType) : [],
                 DefaultValue: itemFields is null ? Normalize(value) : NormalizeItems(value, itemFields),
-                ItemFields: itemFields?.Select(p => p.Field).ToList(),
-                ChoiceLabels: property.PropertyType.IsEnum ? ChoiceLabelsOf(property.PropertyType) : null), property));
+                ItemFields: itemFieldList,
+                ChoiceLabels: property.PropertyType.IsEnum ? ChoiceLabelsOf(property.PropertyType) : null,
+                IsPortable: DeterminePortable(property, kind.Value, itemFieldList)), property));
         }
         // 並び順が同じものは、宣言の順を保つ
         return [.. fields.Select((f, i) => (f, i)).OrderBy(p => p.f.Item1.Order).ThenBy(p => p.i).Select(p => p.f)];
+    }
+
+    private static bool DeterminePortable(PropertyInfo property, SettingKind kind, IReadOnlyList<SettingField>? itemFields)
+    {
+        if (property.IsDefined(typeof(PortableAttribute)))
+        {
+            return true;
+        }
+        if (property.IsDefined(typeof(NonPortableAttribute)))
+        {
+            return false;
+        }
+        if (kind is SettingKind.Folder or SettingKind.File or SettingKind.FolderList or SettingKind.FileList)
+        {
+            return false;
+        }
+        if (kind == SettingKind.ObjectList && itemFields is not null)
+        {
+            return itemFields.All(f => f.IsPortable);
+        }
+        return true;
     }
 
     private static IReadOnlyList<string> ChoiceLabelsOf(Type enumType) =>
