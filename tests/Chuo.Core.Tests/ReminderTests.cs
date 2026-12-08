@@ -58,6 +58,21 @@ public sealed class ReminderTests : IDisposable
     [InlineData("+1y", "2026-11-19 14:25", "2027-11-19 09:00")]
     [InlineData("+1M;1d;9h", "2026-11-19 14:25", "2026-12-01 09:00")]
     [InlineData("+4y", "2024-02-29 10:00", "2028-02-29 09:00")]
+    // 減算（-）および途中の +/- 連結
+    [InlineData("13-3m", "2026-11-19 10:00", "2026-11-19 12:57")]
+    [InlineData("13-3m", "2026-11-19 14:00", "2026-11-20 12:57")]
+    [InlineData("13;-3m", "2026-11-19 10:00", "2026-11-19 12:57")]
+    [InlineData("13h30-5m", "2026-11-19 10:00", "2026-11-19 13:25")]
+    [InlineData("13-1h30", "2026-11-19 10:00", "2026-11-19 11:30")]
+    [InlineData("13-1", "2026-11-19 10:00", "2026-11-19 12:00")]
+    [InlineData("13+5m", "2026-11-19 10:00", "2026-11-19 13:05")]
+    [InlineData("+1h-5m", "2026-11-19 10:00", "2026-11-19 10:55")]
+    [InlineData("+1d-30m", "2026-11-19 14:25", "2026-11-20 08:30")]
+    [InlineData("+1d;13-3m", "2026-11-19 14:25", "2026-11-20 12:57")]
+    [InlineData("Mon14h-10m", "2026-11-19 10:00", "2026-11-23 13:50")]
+    [InlineData("Mon-1d", "2026-11-19 10:00", "2026-11-22 09:00")]
+    [InlineData("1d-1d", "2026-11-19 10:00", "2026-11-30 09:00")]
+    [InlineData("2027y-1d", "2026-11-19 10:00", "2026-12-31 09:00")]
     public void スケジュール指定を解釈できる(string expression, string nowText, string expectedText)
     {
         var now = DateTime.Parse(nowText);
@@ -98,6 +113,13 @@ public sealed class ReminderTests : IDisposable
     [InlineData("+1d;", "2026-11-19 10:00")]
     [InlineData("10x", "2026-11-19 10:00")]
     [InlineData("+", "2026-11-19 10:00")]
+    [InlineData("-", "2026-11-19 10:00")]
+    [InlineData("-3m", "2026-11-19 10:00")] // 過去の日時
+    [InlineData("13-3m", "2026-11-19 12:58")] // 今日の 12:57 は過去
+    [InlineData("-Mon", "2026-11-19 10:00")] // 曜日に - は指定不可
+    [InlineData("13--3m", "2026-11-19 10:00")]
+    [InlineData("13-", "2026-11-19 10:00")]
+    [InlineData("3M31d-1M", "2026-11-19 10:00")] // 2月31日は存在しない
     public void 不正なスケジュール指定はエラーになる(string expression, string nowText)
     {
         var result = ScheduleParser.Parse(expression, DateTime.Parse(nowText), DefaultSchedule);

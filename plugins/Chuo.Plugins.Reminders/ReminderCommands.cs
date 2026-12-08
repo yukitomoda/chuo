@@ -37,7 +37,7 @@ public sealed class ReminderCommands(
                 {
                     Id = "error",
                     Title = parsed.Error!,
-                    Subtitle = "例: 11h30 / +30m / +1d;9h / 6M5d / Mon14h",
+                    Subtitle = "例: 11h30 / +30m / 13-3m / +1d;9h / Mon14h",
                 },
             ];
             return ValueTask.FromResult(errorItem);

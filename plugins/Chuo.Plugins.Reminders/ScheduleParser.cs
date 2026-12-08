@@ -12,8 +12,8 @@ public readonly record struct ScheduleParseResult(DateTime? Value, string? Error
 /// <summary>
 /// リマインダーのスケジュール指定を解釈する（設計 7.2）。
 /// <para>
-/// <c>+</c> なしは現在時刻から見て次の日時、<c>+</c> ありは現在時刻への加算を表す。
-/// <c>;</c> で分割して左から順に適用できる（例：<c>+1d;11h30m</c>）。
+/// <c>+</c>/<c>-</c> なしは現在時刻から見て次の日時、<c>+</c> は加算、<c>-</c> は減算を表す。
+/// <c>;</c> で分割したり、途中に <c>+</c>/<c>-</c> を続けたりして左から順に適用できる（例：<c>+1d;11h30m</c>、<c>13-3m</c>）。
 /// 単位は <c>y</c>（年）、<c>M</c>（月）、<c>d</c>（日）、<c>h</c>（時）、<c>m</c>（分）と曜日（<c>Mon</c>〜<c>Sun</c>）。
 /// </para>
 /// </summary>
@@ -30,7 +30,9 @@ public static class ScheduleParser
 
     private sealed class Segment
     {
-        public bool IsRelative { get; init; }
+        /// <summary>0: 絶対指定、+1: 相対加算（+）、-1: 相対減算（-）。</summary>
+        public int RelativeSign { get; init; }
+        public bool IsRelative => RelativeSign != 0;
         public DayOfWeek? Weekday { get; set; }
         public int? Year { get; set; }
         public int? Month { get; set; }
@@ -80,18 +82,21 @@ public static class ScheduleParser
 
         var rawParts = expression.Split(';');
         var segments = new List<Segment>(rawParts.Length);
-        foreach (var raw in rawParts)
+        foreach (var part in rawParts)
         {
-            if (raw.Length == 0)
+            if (part.Length == 0)
             {
                 return Fail("日時の書式が正しくありません");
             }
-            var (seg, error) = ParseSegment(raw);
-            if (error is not null)
+            foreach (var raw in SplitBySign(part))
             {
-                return Fail(error);
+                var (seg, error) = ParseSegment(raw);
+                if (error is not null)
+                {
+                    return Fail(error);
+                }
+                segments.Add(seg!);
             }
-            segments.Add(seg!);
         }
 
         // 連続する絶対指定で、後ろの単位が前より細かいもの（Mon;14h や 1d;11h30m など）は1つにまとめて、
@@ -151,30 +156,46 @@ public static class ScheduleParser
         target.Minute ??= source.Minute;
     }
 
+    /// <summary>セグメントの途中に現れる <c>+</c>/<c>-</c> の位置で分割する（例：<c>13-3m</c> → <c>13</c>, <c>-3m</c>）。</summary>
+    private static IEnumerable<string> SplitBySign(string part)
+    {
+        var start = 0;
+        for (var i = 1; i < part.Length; i++)
+        {
+            if (part[i] is '+' or '-')
+            {
+                yield return part[start..i];
+                start = i;
+            }
+        }
+        yield return part[start..];
+    }
+
     private static (Segment? Segment, string? Error) ParseSegment(string raw)
     {
         var index = 0;
-        var isRelative = false;
-        if (raw[0] == '+')
+        var relativeSign = 0;
+        if (raw[0] is '+' or '-')
         {
-            isRelative = true;
+            var signChar = raw[0];
+            relativeSign = signChar == '+' ? 1 : -1;
             index = 1;
             if (index >= raw.Length)
             {
-                return (null, "+ の後ろに値を指定してください");
+                return (null, $"{signChar} の後ろに値を指定してください");
             }
         }
 
-        var segment = new Segment { IsRelative = isRelative };
+        var segment = new Segment { RelativeSign = relativeSign };
 
         // 先頭が英字なら曜日を試す
         if (char.IsAsciiLetter(raw[index]))
         {
             if (TryMatchWeekday(raw, index, out var dow, out var nextIndex))
             {
-                if (isRelative)
+                if (relativeSign != 0)
                 {
-                    return (null, "曜日に + は指定できません");
+                    return (null, $"曜日に {(relativeSign > 0 ? '+' : '-')} は指定できません");
                 }
                 segment.Weekday = dow;
                 index = nextIndex;
@@ -326,6 +347,7 @@ public static class ScheduleParser
     private static ScheduleParseResult ApplyRelative(
         DateTime current, Segment seg, ScheduleDefaults defaults, bool timeSpecified)
     {
+        var sign = (long)seg.RelativeSign;
         var hasDate = seg.Year.HasValue || seg.Month.HasValue || seg.Day.HasValue;
         var hasTime = seg.Hour.HasValue || seg.Minute.HasValue;
 
@@ -333,10 +355,10 @@ public static class ScheduleParser
         var month = current.Month;
         var day = current.Day;
 
-        // 年や月の加算は日を変更しない。結果の日が存在しない（例：1月31日 + 1M → 2月31日）ならエラーにする
+        // 年や月の加減算は日を変更しない。結果の日が存在しない（例：1月31日 + 1M → 2月31日）ならエラーにする
         if (seg.Year.HasValue || seg.Month.HasValue)
         {
-            var totalMonths = (long)year * 12 + (month - 1) + (seg.Year ?? 0L) * 12 + (seg.Month ?? 0L);
+            var totalMonths = (long)year * 12 + (month - 1) + sign * ((seg.Year ?? 0L) * 12 + (seg.Month ?? 0L));
             if (totalMonths < 12 || totalMonths >= 10000L * 12)
             {
                 return Fail("年が範囲外です");
@@ -349,16 +371,16 @@ public static class ScheduleParser
             }
         }
 
-        // 日付のみの相対指定（+1d、+3M、+1y など）は時刻に既定値を使う。時・分を含む相対指定は現在時刻に加算する
+        // 日付のみの相対指定（+1d、+3M、+1y など）は時刻に既定値を使う。時・分を含む相対指定や既に時刻が決まっているときはそのまま加減算する
         var hour = hasDate && !hasTime && !timeSpecified ? defaults.Hour : current.Hour;
         var minute = hasDate && !hasTime && !timeSpecified ? defaults.Minute : current.Minute;
 
         try
         {
             var dt = new DateTime(year, month, day, hour, minute, 0, current.Kind);
-            if (seg.Day is { } d) dt = dt.AddDays(d);
-            if (seg.Hour is { } h) dt = dt.AddHours(h);
-            if (seg.Minute is { } m) dt = dt.AddMinutes(m);
+            if (seg.Day is { } d) dt = dt.AddDays(sign * d);
+            if (seg.Hour is { } h) dt = dt.AddHours(sign * h);
+            if (seg.Minute is { } m) dt = dt.AddMinutes(sign * m);
             return new ScheduleParseResult(dt, null);
         }
         catch (ArgumentOutOfRangeException)
