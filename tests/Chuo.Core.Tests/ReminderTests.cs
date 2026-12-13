@@ -173,22 +173,26 @@ public sealed class ReminderTests : IDisposable
         Assert.Single(empty);
         Assert.Equal("リマインダーはない", empty[0].Title);
 
-        // 動的に具体的な日時と残り時間を表示して登録
+        // 動的に具体的な日時と通知時刻（既定 -3m）・残り時間を表示して登録
         var preview = await commands.QueryAsync(new Query("remind +30m 会議", "+30m 会議", "remind"), CancellationToken.None);
         Assert.Single(preview);
         Assert.Contains("2026/11/19 (木) 10:30", preview[0].Title);
-        Assert.Contains("あと 30分", preview[0].Title);
+        Assert.Contains("通知 10:27", preview[0].Title);
+        Assert.Contains("あと 27分", preview[0].Title);
         Assert.Contains("会議", preview[0].Subtitle);
 
         var outcome = await preview[0].Actions[0].Execute(actionContext);
         Assert.IsType<ActionResult.CloseResult>(outcome);
-        Assert.Single(store.List());
+        var saved = Assert.Single(store.List());
+        Assert.Equal(new DateTimeOffset(2026, 11, 19, 10, 30, 0, TimeSpan.FromHours(9)), saved.EffectiveEventAt);
+        Assert.Equal(new DateTimeOffset(2026, 11, 19, 10, 27, 0, TimeSpan.FromHours(9)), saved.RemindAt);
 
-        // 一覧に出て、タイトルが日時・サブタイトルが名前と削除案内になり、Ctrl+Enter（2番目のアクション）で削除できる
+        // 一覧に出て、タイトルが予定日時と通知時刻・サブタイトルが名前と削除案内になり、Ctrl+Enter（2番目のアクション）で削除できる
         var list = await commands.QueryAsync(new Query("remind", "", "remind"), CancellationToken.None);
         Assert.Single(list);
         Assert.Contains("2026/11/19 (木) 10:30", list[0].Title);
-        Assert.Contains("あと 30分", list[0].Title);
+        Assert.Contains("通知 10:27", list[0].Title);
+        Assert.Contains("あと 27分", list[0].Title);
         Assert.Equal("会議 ・ Ctrl+Enter で削除", list[0].Subtitle);
         Assert.Equal("削除", list[0].Actions[1].Title);
 
@@ -237,6 +241,73 @@ public sealed class ReminderTests : IDisposable
 
         Assert.False(result.IsSuccess);
         Assert.False(string.IsNullOrEmpty(result.Error));
+    }
+
+    [Fact]
+    public async Task 通知時期を_at_で明示指定でき_省略時は既定の通知時期を使う()
+    {
+        var store = new ReminderStore(Path.Combine(_root, "reminders.json"));
+        var now = new DateTimeOffset(2026, 12, 13, 12, 0, 0, TimeSpan.FromHours(9));
+        var time = new AdjustableTime(now);
+        var commands = new ReminderCommands(store, new TestOptionsMonitor<ReminderOptions>(new ReminderOptions()), time);
+        var actionContext = new ActionContext(new StubShell(), new StubClipboard(), CancellationToken.None);
+
+        // @-10m で10分前に通知
+        var explicitBefore = await commands.QueryAsync(new Query("remind 12h30 @-10m 昼会", "12h30 @-10m 昼会", "remind"), CancellationToken.None);
+        Assert.Contains("2026/12/13 (日) 12:30", explicitBefore[0].Title);
+        Assert.Contains("通知 12:20", explicitBefore[0].Title);
+        Assert.Contains("あと 20分", explicitBefore[0].Title);
+        Assert.Equal("昼会 ・ Enter で登録", explicitBefore[0].Subtitle);
+        await explicitBefore[0].Actions[0].Execute(actionContext);
+
+        // 空白なしの 12h30@0m で予定時刻ちょうどに通知
+        var exact = await commands.QueryAsync(new Query("remind 12h30@0m 開始", "12h30@0m 開始", "remind"), CancellationToken.None);
+        Assert.Equal("2026/12/13 (日) 12:30（あと 30分）", exact[0].Title);
+        Assert.Equal("開始 ・ Enter で登録", exact[0].Subtitle);
+
+        // 予定は未来だが通知時刻が過去になる場合（12:28 に 12h30 → 通知 12:27）はエラー
+        time.Advance(TimeSpan.FromMinutes(28));
+        var pastNotify = await commands.QueryAsync(new Query("remind 12h30", "12h30", "remind"), CancellationToken.None);
+        Assert.Equal("通知時刻が過去になります", pastNotify[0].Title);
+        Assert.Empty(pastNotify[0].Actions);
+
+        // @0m を付ければ 12:28 でも 12:30 に登録できる
+        var exactAt1228 = await commands.QueryAsync(new Query("remind 12h30 @0m", "12h30 @0m", "remind"), CancellationToken.None);
+        Assert.Single(exactAt1228[0].Actions);
+
+        // @ だけ途中入力したときはエラー
+        var incompleteAt = await commands.QueryAsync(new Query("remind 12h30 @", "12h30 @", "remind"), CancellationToken.None);
+        Assert.Empty(incompleteAt[0].Actions);
+    }
+
+    [Fact]
+    public void 予定時刻より前の通知では予定時刻と残り時間を知らせる()
+    {
+        var store = new ReminderStore(Path.Combine(_root, "reminders.json"));
+        var notifier = new RecordingNotifier();
+        var now = new DateTimeOffset(2026, 12, 13, 12, 27, 0, TimeSpan.FromHours(9));
+        var time = new AdjustableTime(now);
+        var scheduler = new ReminderScheduler(
+            store, notifier, new TestOptionsMonitor<ReminderOptions>(new ReminderOptions()), time, NullLogger<ReminderScheduler>.Instance);
+
+        store.Add("昼会", remindAt: now, eventAt: now.AddMinutes(3));
+        scheduler.FireDue();
+
+        var shown = Assert.Single(notifier.Shown);
+        Assert.Equal("昼会", shown.Title);
+        Assert.Equal("12:30 の予定（あと 3分）", shown.Message);
+    }
+
+    [Fact]
+    public void 従来の_eventAt_のない_reminders_json_もそのまま読み込める()
+    {
+        Directory.CreateDirectory(_root);
+        var path = Path.Combine(_root, "reminders.json");
+        File.WriteAllText(path, """[{"id":"old1","title":"旧データ","remindAt":"2026-12-13T12:30:00+09:00"}]""");
+
+        var store = new ReminderStore(path);
+        var entry = Assert.Single(store.List());
+        Assert.Equal(entry.RemindAt, entry.EffectiveEventAt);
     }
 
     [Fact]

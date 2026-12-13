@@ -27,37 +27,41 @@ public sealed class ReminderCommands(
             return ValueTask.FromResult(ListItems(prefix, now));
         }
 
-        var (scheduleText, name) = SplitScheduleAndName(text);
-        var parsed = ScheduleParser.Parse(scheduleText, now.DateTime, options.CurrentValue.ToDefaults());
-        if (!parsed.IsSuccess)
+        var (scheduleText, explicitNotify, name) = SplitInput(text);
+        var currentOptions = options.CurrentValue;
+        var parsedEvent = ScheduleParser.Parse(scheduleText, now.DateTime, currentOptions.ToDefaults());
+        if (!parsedEvent.IsSuccess)
         {
-            IReadOnlyList<ResultItem> errorItem =
-            [
-                new ResultItem
-                {
-                    Id = "error",
-                    Title = parsed.Error!,
-                    Subtitle = "例: 11h30 / +30m / 13-3m / +1d;9h / Mon14h",
-                },
-            ];
-            return ValueTask.FromResult(errorItem);
+            return ValueTask.FromResult(ErrorItem(parsedEvent.Error!));
         }
 
-        var local = parsed.Value!.Value;
-        var remindAt = new DateTimeOffset(local, time.LocalTimeZone.GetUtcOffset(local));
+        var eventLocal = parsedEvent.Value!.Value;
+        var notifyExpression = explicitNotify ?? currentOptions.DefaultNotifyOffset;
+        var parsedNotify = ScheduleParser.ApplyNotifyOffset(eventLocal, now.DateTime, notifyExpression, allowEmpty: explicitNotify is null);
+        if (!parsedNotify.IsSuccess)
+        {
+            var message = explicitNotify is null && parsedNotify.Error != "通知時刻が過去になります"
+                ? $"既定の通知時期の設定が正しくありません: {parsedNotify.Error}"
+                : parsedNotify.Error!;
+            return ValueTask.FromResult(ErrorItem(message));
+        }
+
+        var notifyLocal = parsedNotify.Value!.Value;
+        var eventAt = new DateTimeOffset(eventLocal, time.LocalTimeZone.GetUtcOffset(eventLocal));
+        var remindAt = new DateTimeOffset(notifyLocal, time.LocalTimeZone.GetUtcOffset(notifyLocal));
         var title = name.Length > 0 ? name : DefaultTitle;
         IReadOnlyList<ResultItem> addItem =
         [
             new ResultItem
             {
                 Id = "add",
-                Title = $"{ReminderFormat.FormatDateTime(remindAt, time.LocalTimeZone)}（{ReminderFormat.FormatRemaining(remindAt, now)}）",
+                Title = ReminderFormat.FormatScheduleSummary(eventAt, remindAt, now, time.LocalTimeZone),
                 Subtitle = $"{title} ・ Enter で登録",
                 Actions =
                 [
                     new ItemAction("登録", _ =>
                     {
-                        store.Add(title, remindAt);
+                        store.Add(title, remindAt, eventAt);
                         return ValueTask.FromResult(ActionResult.Close);
                     }),
                 ],
@@ -65,6 +69,16 @@ public sealed class ReminderCommands(
         ];
         return ValueTask.FromResult(addItem);
     }
+
+    private static IReadOnlyList<ResultItem> ErrorItem(string message) =>
+    [
+        new ResultItem
+        {
+            Id = "error",
+            Title = message,
+            Subtitle = "例: 12h30 / 12h30 @-3m / +30m @0m / +1d;9h",
+        },
+    ];
 
     private IReadOnlyList<ResultItem> ListItems(string prefix, DateTimeOffset now)
     {
@@ -77,7 +91,7 @@ public sealed class ReminderCommands(
                 {
                     Id = "empty",
                     Title = "リマインダーはない",
-                    Subtitle = "例: remind +30m 会議 / remind 11h30 昼休み / remind +1d;9h 確認",
+                    Subtitle = "例: remind 12h30 会議 / remind 12h30 @-10m 準備 / remind +30m @0m 確認",
                 },
             ];
         }
@@ -87,7 +101,7 @@ public sealed class ReminderCommands(
             .. entries.Select(entry => new ResultItem
             {
                 Id = "item:" + entry.Id,
-                Title = $"{ReminderFormat.FormatDateTime(entry.RemindAt, time.LocalTimeZone)}（{ReminderFormat.FormatRemaining(entry.RemindAt, now)}）",
+                Title = ReminderFormat.FormatScheduleSummary(entry.EffectiveEventAt, entry.RemindAt, now, time.LocalTimeZone),
                 Subtitle = $"{entry.Title} ・ Ctrl+Enter で削除",
                 Actions =
                 [
@@ -102,20 +116,32 @@ public sealed class ReminderCommands(
         ];
     }
 
-    private static (string Schedule, string Name) SplitScheduleAndName(string text)
+    private static (string Schedule, string? ExplicitNotify, string Name) SplitInput(string text)
     {
-        var split = -1;
+        var (first, rest) = SplitFirstToken(text);
+        var at = first.IndexOf('@');
+        if (at >= 0)
+        {
+            return (first[..at], first[(at + 1)..], rest);
+        }
+        if (rest.StartsWith('@'))
+        {
+            var (notifyToken, name) = SplitFirstToken(rest);
+            return (first, notifyToken[1..], name);
+        }
+        return (first, null, rest);
+    }
+
+    private static (string First, string Remainder) SplitFirstToken(string text)
+    {
         for (var i = 0; i < text.Length; i++)
         {
             if (char.IsWhiteSpace(text[i]))
             {
-                split = i;
-                break;
+                return (text[..i], text[(i + 1)..].TrimStart());
             }
         }
-        return split < 0
-            ? (text, "")
-            : (text[..split], text[(split + 1)..].Trim());
+        return (text, "");
     }
 }
 
@@ -129,6 +155,23 @@ internal static class ReminderFormat
         var local = TimeZoneInfo.ConvertTime(target, timeZone);
         var dow = DayNames[(int)local.DayOfWeek];
         return $"{local:yyyy/MM/dd} ({dow}) {local:HH:mm}";
+    }
+
+    /// <summary>予定時刻と通知時刻（差があるときのみ明示）と通知までの残り時間を1行にまとめる。</summary>
+    public static string FormatScheduleSummary(DateTimeOffset eventAt, DateTimeOffset remindAt, DateTimeOffset now, TimeZoneInfo timeZone)
+    {
+        var eventText = FormatDateTime(eventAt, timeZone);
+        var remaining = FormatRemaining(remindAt, now);
+        if (eventAt == remindAt)
+        {
+            return $"{eventText}（{remaining}）";
+        }
+        var localEvent = TimeZoneInfo.ConvertTime(eventAt, timeZone);
+        var localRemind = TimeZoneInfo.ConvertTime(remindAt, timeZone);
+        var notifyText = localEvent.Date == localRemind.Date
+            ? $"{localRemind:HH:mm}"
+            : $"{localRemind:MM/dd HH:mm}";
+        return $"{eventText}（通知 {notifyText} ・ {remaining}）";
     }
 
     public static string FormatRemaining(DateTimeOffset target, DateTimeOffset now)

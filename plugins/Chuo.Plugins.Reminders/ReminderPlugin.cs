@@ -18,7 +18,10 @@ public sealed class ReminderOptions
     [Display(Name = "既定の分", Order = 3), Range(0, 59)]
     public int DefaultMinute { get; set; } = 0;
 
-    [Display(Name = "通知音を鳴らす", Order = 4)]
+    [Display(Name = "既定の通知時期", Description = "@ 省略時の予定時刻からの差（例: -3m、0m）", Order = 4)]
+    public string DefaultNotifyOffset { get; set; } = "-3m";
+
+    [Display(Name = "通知音を鳴らす", Order = 5)]
     public bool PlaySound { get; set; } = true;
 
     internal ScheduleDefaults ToDefaults() => new(

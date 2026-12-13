@@ -1,9 +1,16 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Chuo.Plugins.Reminders;
 
 /// <summary>登録済みのリマインダー1件。</summary>
-public sealed record ReminderEntry(string Id, string Title, DateTimeOffset RemindAt);
+/// <param name="RemindAt">通知を出す時刻。</param>
+/// <param name="EventAt">予定の時刻。従来のデータなどで省かれているときは <see cref="RemindAt"/> と同じとみなす。</param>
+public sealed record ReminderEntry(string Id, string Title, DateTimeOffset RemindAt, DateTimeOffset? EventAt = null)
+{
+    [JsonIgnore]
+    public DateTimeOffset EffectiveEventAt => EventAt ?? RemindAt;
+}
 
 /// <summary>
 /// リマインダーの永続化と管理。プラグインのデータフォルダの <c>reminders.json</c> に保存する。
@@ -44,9 +51,9 @@ public sealed class ReminderStore
         }
     }
 
-    public ReminderEntry Add(string title, DateTimeOffset remindAt)
+    public ReminderEntry Add(string title, DateTimeOffset remindAt, DateTimeOffset? eventAt = null)
     {
-        var entry = new ReminderEntry(Guid.NewGuid().ToString("N")[..8], title, remindAt);
+        var entry = new ReminderEntry(Guid.NewGuid().ToString("N")[..8], title, remindAt, eventAt ?? remindAt);
         lock (_gate)
         {
             _entries.Add(entry);

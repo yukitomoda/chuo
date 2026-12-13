@@ -265,6 +265,78 @@ public static class ScheduleParser
         return new(TimeSpan.FromMinutes(totalMinutes), null);
     }
 
+    /// <summary>
+    /// 予定時刻 <paramref name="eventTime"/> に、相対時間の通知時期（例：<c>-3m</c>、<c>-1h30m</c>、<c>0m</c>、<c>+5m</c>）を適用して通知時刻を求める。
+    /// 結果が現在時刻以前になる場合はエラーを返す。
+    /// </summary>
+    public static ScheduleParseResult ApplyNotifyOffset(
+        DateTime eventTime, DateTime now, string? offsetExpression, bool allowEmpty = true)
+    {
+        var baseNow = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, now.Kind);
+        var trimmed = offsetExpression?.Trim() ?? "";
+        if (trimmed.Length == 0)
+        {
+            if (!allowEmpty)
+            {
+                return Fail("@ の後ろに通知時期を指定してください（例: @-3m, @0m）");
+            }
+            return eventTime <= baseNow
+                ? Fail("通知時刻が過去になります")
+                : new ScheduleParseResult(eventTime, null);
+        }
+
+        var rawParts = trimmed.Split(';');
+        var segments = new List<Segment>(rawParts.Length);
+        foreach (var part in rawParts)
+        {
+            if (part.Length == 0)
+            {
+                return Fail("通知時期の書式が正しくありません（例: -3m, 0m）");
+            }
+            foreach (var raw in SplitBySign(part))
+            {
+                var (seg, error) = ParseSegment(raw);
+                if (error is not null)
+                {
+                    return Fail(error);
+                }
+                if (seg!.Weekday.HasValue)
+                {
+                    return Fail("通知時期に曜日は指定できません");
+                }
+                if (!seg.IsRelative && !IsAllZero(seg))
+                {
+                    return Fail("通知時期は -3m や 0m のように相対時間で指定してください");
+                }
+                segments.Add(seg);
+            }
+        }
+
+        var current = eventTime;
+        foreach (var seg in segments)
+        {
+            if (!seg.IsRelative)
+            {
+                continue;
+            }
+            var next = ApplyRelative(current, seg, default, timeSpecified: true);
+            if (!next.IsSuccess)
+            {
+                return next;
+            }
+            current = next.Value!.Value;
+        }
+
+        if (current <= baseNow)
+        {
+            return Fail("通知時刻が過去になります");
+        }
+        return new ScheduleParseResult(current, null);
+    }
+
+    private static bool IsAllZero(Segment seg) =>
+        (seg.Year ?? 0) == 0 && (seg.Month ?? 0) == 0 && (seg.Day ?? 0) == 0
+        && (seg.Hour ?? 0) == 0 && (seg.Minute ?? 0) == 0;
     private static bool CanMerge(Segment prev, Segment next) =>
         !prev.IsRelative && !next.IsRelative && next.Weekday is null && next.HighestRank > prev.LowestRank;
 

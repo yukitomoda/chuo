@@ -53,10 +53,8 @@ public sealed class ReminderScheduler(
         var playSound = options.CurrentValue.PlaySound;
         foreach (var entry in due)
         {
-            var overdue = now - entry.RemindAt >= TimeSpan.FromMinutes(2);
-            var message = overdue
-                ? $"{ReminderFormat.FormatDateTime(entry.RemindAt, time.LocalTimeZone)} のリマインダー（予定時刻を過ぎています）"
-                : $"{TimeZoneInfo.ConvertTime(entry.RemindAt, time.LocalTimeZone):HH:mm} のリマインダー";
+            var eventAt = entry.EffectiveEventAt;
+            var message = FormatNotificationMessage(entry, eventAt, now);
 
             NotificationAction[] actions =
             [
@@ -69,9 +67,34 @@ public sealed class ReminderScheduler(
                 Submit: text => SubmitSnooze(entry.Title, text),
                 Preview: PreviewSnooze);
 
-            logger.LogInformation("リマインダー「{Title}」（{RemindAt}）を通知する", entry.Title, entry.RemindAt);
+            logger.LogInformation("リマインダー「{Title}」（予定 {EventAt}、通知 {RemindAt}）を通知する", entry.Title, eventAt, entry.RemindAt);
             notifier.Show(new Notification(entry.Title, message, actions, playSound, input));
         }
+    }
+
+    private string FormatNotificationMessage(ReminderEntry entry, DateTimeOffset eventAt, DateTimeOffset now)
+    {
+        var localNow = TimeZoneInfo.ConvertTime(now, time.LocalTimeZone);
+        var localEvent = TimeZoneInfo.ConvertTime(eventAt, time.LocalTimeZone);
+        var overdue = now - entry.RemindAt >= TimeSpan.FromMinutes(2);
+
+        if (eventAt != entry.RemindAt)
+        {
+            var eventLabel = localEvent.Date == localNow.Date
+                ? $"{localEvent:HH:mm}"
+                : ReminderFormat.FormatDateTime(eventAt, time.LocalTimeZone);
+            if (overdue)
+            {
+                return $"{eventLabel} の予定（通知時刻を過ぎています）";
+            }
+            return eventAt > now
+                ? $"{eventLabel} の予定（{ReminderFormat.FormatRemaining(eventAt, now)}）"
+                : $"{eventLabel} の予定";
+        }
+
+        return overdue
+            ? $"{ReminderFormat.FormatDateTime(entry.RemindAt, time.LocalTimeZone)} のリマインダー（予定時刻を過ぎています）"
+            : $"{localEvent:HH:mm} のリマインダー";
     }
 
     private (string? Text, bool IsError) PreviewSnooze(string text)
