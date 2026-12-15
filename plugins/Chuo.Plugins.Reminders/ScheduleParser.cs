@@ -9,6 +9,12 @@ public readonly record struct ScheduleParseResult(DateTime? Value, string? Error
     public bool IsSuccess => Value is not null;
 }
 
+/// <summary>経過時間の解釈結果。</summary>
+public readonly record struct DurationParseResult(TimeSpan? Value, string? Error)
+{
+    public bool IsSuccess => Value is not null;
+}
+
 /// <summary>
 /// リマインダーのスケジュール指定を解釈する（設計 7.2）。
 /// <para>
@@ -142,6 +148,121 @@ public static class ScheduleParser
             return Fail("過去の日時は指定できません");
         }
         return new ScheduleParseResult(current, null);
+    }
+
+    /// <summary>
+    /// スヌーズなど「今からどれくらい後か」を表す経過時間を解釈する。
+    /// <para>
+    /// 単位は <c>d</c>（日）、<c>h</c>（時間）、<c>m</c>（分）。先頭の <c>+</c> は省略できる。
+    /// 単位を完全に省いた数値は分とみなし（例：<c>10</c> → 10分）、直前に単位があればその次の単位とみなす（例：<c>1h30</c> → 1時間30分）。
+    /// </para>
+    /// </summary>
+    public static DurationParseResult ParseDuration(string expression)
+    {
+        var raw = expression.Trim();
+        if (raw.Length == 0)
+        {
+            return new(null, "時間を入力してください");
+        }
+
+        var index = 0;
+        if (raw[0] == '+')
+        {
+            index = 1;
+            if (index >= raw.Length)
+            {
+                return new(null, "+ の後ろに時間を指定してください");
+            }
+        }
+        else if (raw[0] == '-')
+        {
+            return new(null, "1分以上の時間を指定してください");
+        }
+
+        const long MaxTotalMinutes = 3650L * 24 * 60;
+        long totalMinutes = 0;
+        var hasDay = false;
+        var hasHour = false;
+        var hasMinute = false;
+        Unit? lastUnit = null;
+
+        while (index < raw.Length)
+        {
+            if (!char.IsAsciiDigit(raw[index]))
+            {
+                return new(null, "時間の書式が正しくありません（例: 10、30m、1h）");
+            }
+
+            var start = index;
+            while (index < raw.Length && char.IsAsciiDigit(raw[index]))
+            {
+                index++;
+            }
+            if (!int.TryParse(raw.AsSpan(start, index - start), out var value))
+            {
+                return new(null, "数値が大きすぎます");
+            }
+
+            Unit unit;
+            if (index < raw.Length)
+            {
+                unit = raw[index] switch
+                {
+                    'd' or 'D' => Unit.Day,
+                    'h' or 'H' => Unit.Hour,
+                    'm' => Unit.Minute,
+                    _ => (Unit)(-1),
+                };
+                if ((int)unit < 0)
+                {
+                    return new(null, $"不明な単位 '{raw[index]}'（d・h・m を指定してください）");
+                }
+                index++;
+            }
+            else if (lastUnit is null)
+            {
+                unit = Unit.Minute;
+            }
+            else if (lastUnit.Value < Unit.Minute)
+            {
+                unit = lastUnit.Value + 1;
+            }
+            else
+            {
+                return new(null, "分の後ろで単位は省略できません");
+            }
+
+            switch (unit)
+            {
+                case Unit.Day:
+                    if (hasDay) return new(null, "同じ単位が重複しています");
+                    hasDay = true;
+                    totalMinutes += value * 1440L;
+                    break;
+                case Unit.Hour:
+                    if (hasHour) return new(null, "同じ単位が重複しています");
+                    hasHour = true;
+                    totalMinutes += value * 60L;
+                    break;
+                case Unit.Minute:
+                    if (hasMinute) return new(null, "同じ単位が重複しています");
+                    hasMinute = true;
+                    totalMinutes += value;
+                    break;
+            }
+
+            if (totalMinutes > MaxTotalMinutes)
+            {
+                return new(null, "時間が大きすぎます");
+            }
+            lastUnit = unit;
+        }
+
+        if (totalMinutes <= 0)
+        {
+            return new(null, "1分以上の時間を指定してください");
+        }
+        return new(TimeSpan.FromMinutes(totalMinutes), null);
     }
 
     private static bool CanMerge(Segment prev, Segment next) =>

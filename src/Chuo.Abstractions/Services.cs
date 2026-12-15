@@ -45,11 +45,35 @@ public interface INotifier
 /// <param name="Message">本文。</param>
 /// <param name="Actions">閉じるボタンの横に並べる操作（スヌーズなど）。押すと操作を実行して通知を閉じる。</param>
 /// <param name="PlaySound">通知音を鳴らすか。</param>
+/// <param name="Input">通知内に設ける入力欄（スヌーズ時間の指定など）。省略すると表示しない。</param>
 public sealed record Notification(
     string Title,
     string? Message = null,
     IReadOnlyList<NotificationAction>? Actions = null,
-    bool PlaySound = true);
+    bool PlaySound = true,
+    NotificationInput? Input = null)
+{
+    /// <summary>ホスト API 1.4 の4引数呼び出しとのバイナリ互換を保つコンストラクタ。</summary>
+    public Notification(
+        string Title,
+        string? Message,
+        IReadOnlyList<NotificationAction>? Actions,
+        bool PlaySound)
+        : this(Title, Message, Actions, PlaySound, null)
+    {
+    }
+}
 
 /// <summary>通知のボタン。</summary>
 public sealed record NotificationAction(string Label, Action Execute);
+
+/// <summary>通知ウィンドウ内の入力欄。</summary>
+/// <param name="Placeholder">空のときに表示する入力例。</param>
+/// <param name="SubmitLabel">実行ボタンの表示名。</param>
+/// <param name="Submit">入力を確定したときに呼ばれる。<c>null</c> を返すと通知を閉じ、文字列を返すとエラーとして表示して開いたままにする。</param>
+/// <param name="Preview">入力中に下へ表示するプレビュー。省略可。第2要素が <c>true</c> のときエラー色で表示する。</param>
+public sealed record NotificationInput(
+    string Placeholder,
+    string SubmitLabel,
+    Func<string, string?> Submit,
+    Func<string, (string? Text, bool IsError)>? Preview = null);
