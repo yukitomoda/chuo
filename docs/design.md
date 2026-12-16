@@ -86,7 +86,7 @@
 ### 4.1 呼び出し
 
 - ウィンドウは起動時に生成し、閉じるときは破棄せずに隠すだけにする。
-- タスクトレイのアイコンは Avalonia の `TrayIcon` で出す（Windows は通知領域、Linux は D-Bus の StatusNotifierItem）。トレイのない環境では表示されないだけで、ほかの動作には影響しない。アイコンの画像は `src/Chuo.App/Assets/chuo.png`。
+- タスクトレイのアイコンは Avalonia の `TrayIcon` で出す（Windows は通知領域、Linux は D-Bus の StatusNotifierItem）。トレイのない環境では表示されないだけで、ほかの動作には影響しない。アイコンの原版は `src/Chuo.App/Assets/chuo.svg` で、トレイ・各ウィンドウには `chuo.png`（256×256）、Windows の実行ファイル（`ApplicationIcon`）には `chuo.ico`（16〜256px マルチサイズ）を使う。
 
 | 環境 | ホットキー | 前面化とフォーカス | 対応時期 |
 |---|---|---|---|

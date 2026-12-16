@@ -67,6 +67,7 @@ public sealed partial class LauncherWindow : Window
         _logger = logger;
 
         Title = "chuo";
+        Icon = App.LoadWindowIcon();
         SizeToContent = SizeToContent.Height;
         CanResize = false;
         ShowInTaskbar = false;

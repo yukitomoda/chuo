@@ -18,6 +18,7 @@ public sealed class SettingsPortabilityDialog : Window
     public SettingsPortabilityDialog(string title, string confirmLabel, IReadOnlyList<PortabilityTarget> targets)
     {
         Title = title;
+        Icon = App.LoadWindowIcon();
         Width = 460;
         SizeToContent = SizeToContent.Height;
         CanResize = false;
