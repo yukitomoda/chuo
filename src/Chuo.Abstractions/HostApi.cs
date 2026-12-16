@@ -8,6 +8,7 @@ public static class HostApi
     /// 1.2：<see cref="ResultItem.Completion"/>。
     /// 1.3：プロバイダの属性の <c>Title</c>。
     /// 1.4：<see cref="INotifier"/>。
-    /// 1.5：<see cref="PortableAttribute"/>、<see cref="NonPortableAttribute"/>。</summary>
-    public static readonly Version Version = new(1, 5);
+    /// 1.5：<see cref="PortableAttribute"/>、<see cref="NonPortableAttribute"/>。
+    /// 1.6：<see cref="NotificationInput"/>。</summary>
+    public static readonly Version Version = new(1, 6);
 }

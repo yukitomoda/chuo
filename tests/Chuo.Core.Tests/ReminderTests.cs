@@ -196,6 +196,49 @@ public sealed class ReminderTests : IDisposable
         Assert.Empty(store.List());
     }
 
+    [Theory]
+    [InlineData("10", 10)]
+    [InlineData("30m", 30)]
+    [InlineData("+15m", 15)]
+    [InlineData("+10", 10)]
+    [InlineData("1h", 60)]
+    [InlineData("1H", 60)]
+    [InlineData("1h30", 90)]
+    [InlineData("1h30m", 90)]
+    [InlineData("2d", 2880)]
+    [InlineData("1d2", 1560)]
+    [InlineData("1d2h30m", 1590)]
+    [InlineData(" 20m ", 20)]
+    public void スヌーズの経過時間を解釈できる(string expression, int expectedMinutes)
+    {
+        var result = ScheduleParser.ParseDuration(expression);
+
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Equal(TimeSpan.FromMinutes(expectedMinutes), result.Value);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("0")]
+    [InlineData("0m")]
+    [InlineData("0h0m")]
+    [InlineData("-5m")]
+    [InlineData("+")]
+    [InlineData("abc")]
+    [InlineData("10x")]
+    [InlineData("10M")]
+    [InlineData("1h2h")]
+    [InlineData("30m5")]
+    [InlineData("100000d")]
+    public void 不正なスヌーズの経過時間はエラーになる(string expression)
+    {
+        var result = ScheduleParser.ParseDuration(expression);
+
+        Assert.False(result.IsSuccess);
+        Assert.False(string.IsNullOrEmpty(result.Error));
+    }
+
     [Fact]
     public void スケジューラが期限のリマインダーを通知し_スヌーズで再登録できる()
     {
@@ -217,6 +260,7 @@ public sealed class ReminderTests : IDisposable
         Assert.Equal("朝会", notifier.Shown[0].Title);
         Assert.True(notifier.Shown[0].PlaySound);
         Assert.Equal(["+5分", "+15分"], notifier.Shown[0].Actions!.Select(a => a.Label));
+        Assert.NotNull(notifier.Shown[0].Input);
         Assert.Empty(store.List());
 
         // +5分スヌーズを押すと5分後のリマインダーが登録される
@@ -224,6 +268,43 @@ public sealed class ReminderTests : IDisposable
         var snoozed = Assert.Single(store.List());
         Assert.Equal("朝会", snoozed.Title);
         Assert.Equal(now.AddMinutes(10), snoozed.RemindAt);
+    }
+
+    [Fact]
+    public void 通知の入力欄から任意の再通知時間を指定できる()
+    {
+        var store = new ReminderStore(Path.Combine(_root, "reminders.json"));
+        var notifier = new RecordingNotifier();
+        var now = new DateTimeOffset(2026, 11, 19, 10, 5, 0, TimeSpan.FromHours(9));
+        var time = new AdjustableTime(now);
+        var options = new TestOptionsMonitor<ReminderOptions>(new ReminderOptions { PlaySound = false });
+        var scheduler = new ReminderScheduler(store, notifier, options, time, NullLogger<ReminderScheduler>.Instance);
+
+        store.Add("確認", now);
+        scheduler.FireDue();
+
+        var input = Assert.Single(notifier.Shown).Input;
+        Assert.NotNull(input);
+        Assert.NotNull(input.Preview);
+
+        // 空のときはプレビューなし
+        Assert.Equal((null, false), input.Preview(""));
+
+        // 当日内の入力は時刻だけ、日をまたぐ入力は日付付きでプレビューする
+        Assert.Equal(("10:15 に再通知", false), input.Preview("10"));
+        Assert.Equal(("2026/11/21 (土) 10:05 に再通知", false), input.Preview("2d"));
+
+        // 不正な入力はエラー表示し、確定しても登録しない
+        var (_, isError) = input.Preview("0m");
+        Assert.True(isError);
+        Assert.NotNull(input.Submit("abc"));
+        Assert.Empty(store.List());
+
+        // 有効な入力で確定すると null を返して再登録する
+        Assert.Null(input.Submit("1h30"));
+        var snoozed = Assert.Single(store.List());
+        Assert.Equal("確認", snoozed.Title);
+        Assert.Equal(now.AddMinutes(90), snoozed.RemindAt);
     }
 
     private sealed class RecordingNotifier : INotifier

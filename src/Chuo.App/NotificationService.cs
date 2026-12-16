@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
@@ -103,6 +104,7 @@ internal sealed class NotificationWindow : Window
     private const string AccentKey = "ChuoNotifyAccent";
     private const string TextKey = "ChuoNotifyText";
     private const string SubtextKey = "ChuoNotifySubtext";
+    private const string ErrorKey = "ChuoNotifyError";
 
     public NotificationWindow(Notification notification, ILogger logger)
     {
@@ -123,6 +125,7 @@ internal sealed class NotificationWindow : Window
             [AccentKey] = new SolidColorBrush(Color.Parse("#0067C0")),
             [TextKey] = new SolidColorBrush(Color.Parse("#E4000000")),
             [SubtextKey] = new SolidColorBrush(Color.Parse("#9E000000")),
+            [ErrorKey] = new SolidColorBrush(Color.Parse("#C42B1C")),
         };
         Resources.ThemeDictionaries[ThemeVariant.Dark] = new ResourceDictionary
         {
@@ -131,6 +134,7 @@ internal sealed class NotificationWindow : Window
             [AccentKey] = new SolidColorBrush(Color.Parse("#60CDFF")),
             [TextKey] = new SolidColorBrush(Color.Parse("#FFFFFFFF")),
             [SubtextKey] = new SolidColorBrush(Color.Parse("#B3FFFFFF")),
+            [ErrorKey] = new SolidColorBrush(Color.Parse("#FF99A4")),
         };
 
         var body = new StackPanel { Margin = new Thickness(14, 12), Spacing = 6 };
@@ -154,6 +158,11 @@ internal sealed class NotificationWindow : Window
             };
             BindResource(message, TextBlock.ForegroundProperty, SubtextKey);
             body.Children.Add(message);
+        }
+
+        if (notification.Input is { } input)
+        {
+            body.Children.Add(BuildInputSection(input, logger));
         }
 
         var buttons = new StackPanel
@@ -199,6 +208,122 @@ internal sealed class NotificationWindow : Window
         Content = frame;
     }
 
-    private static void BindResource(Control control, AvaloniaProperty property, string key) =>
+    private Control BuildInputSection(NotificationInput input, ILogger logger)
+    {
+        var textBox = new TextBox
+        {
+            PlaceholderText = input.Placeholder,
+            FontSize = 13,
+            MinHeight = 30,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        var submitButton = new Button
+        {
+            Content = input.SubmitLabel,
+            Margin = new Thickness(6, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Stretch,
+        };
+        DockPanel.SetDock(submitButton, Dock.Right);
+
+        var row = new DockPanel { LastChildFill = true };
+        row.Children.Add(submitButton);
+        row.Children.Add(textBox);
+
+        var feedback = new TextBlock
+        {
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap,
+            IsVisible = false,
+        };
+        var feedbackBinding = BindResource(feedback, TextBlock.ForegroundProperty, SubtextKey);
+        var lastIsError = false;
+
+        void ShowFeedback(string? text, bool isError)
+        {
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                feedback.Text = "";
+                feedback.IsVisible = false;
+                return;
+            }
+            feedback.Text = text;
+            if (lastIsError != isError)
+            {
+                feedbackBinding.Dispose();
+                feedbackBinding = BindResource(feedback, TextBlock.ForegroundProperty, isError ? ErrorKey : SubtextKey);
+                lastIsError = isError;
+            }
+            feedback.IsVisible = true;
+        }
+
+        void TrySubmit()
+        {
+            string? error;
+            try
+            {
+                error = input.Submit(textBox.Text ?? "");
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "通知の入力操作「{Label}」に失敗した", input.SubmitLabel);
+                ShowFeedback("処理に失敗しました", isError: true);
+                return;
+            }
+
+            if (error is null)
+            {
+                Close();
+            }
+            else
+            {
+                ShowFeedback(error, isError: true);
+                textBox.Focus();
+            }
+        }
+
+        textBox.TextChanged += (_, _) =>
+        {
+            if (input.Preview is null)
+            {
+                ShowFeedback(null, isError: false);
+                return;
+            }
+            try
+            {
+                var (text, isError) = input.Preview(textBox.Text ?? "");
+                ShowFeedback(text, isError);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "通知の入力プレビューに失敗した");
+                ShowFeedback(null, isError: false);
+            }
+        };
+
+        textBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                TrySubmit();
+            }
+            else if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                Close();
+            }
+        };
+
+        submitButton.Click += (_, _) => TrySubmit();
+
+        return new StackPanel
+        {
+            Margin = new Thickness(0, 4, 0, 0),
+            Spacing = 4,
+            Children = { row, feedback },
+        };
+    }
+
+    private static IDisposable BindResource(Control control, AvaloniaProperty property, string key) =>
         control.Bind(property, control.GetResourceObservable(key, value => value ?? AvaloniaProperty.UnsetValue));
 }

@@ -63,10 +63,47 @@ public sealed class ReminderScheduler(
                 new("+5分", () => Snooze(entry.Title, TimeSpan.FromMinutes(5))),
                 new("+15分", () => Snooze(entry.Title, TimeSpan.FromMinutes(15))),
             ];
+            var input = new NotificationInput(
+                Placeholder: "再通知（例: 10、30m、1h）",
+                SubmitLabel: "再通知",
+                Submit: text => SubmitSnooze(entry.Title, text),
+                Preview: PreviewSnooze);
 
             logger.LogInformation("リマインダー「{Title}」（{RemindAt}）を通知する", entry.Title, entry.RemindAt);
-            notifier.Show(new Notification(entry.Title, message, actions, playSound));
+            notifier.Show(new Notification(entry.Title, message, actions, playSound, input));
         }
+    }
+
+    private (string? Text, bool IsError) PreviewSnooze(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return (null, false);
+        }
+        var parsed = ScheduleParser.ParseDuration(text);
+        if (!parsed.IsSuccess)
+        {
+            return (parsed.Error, true);
+        }
+        var now = time.GetLocalNow();
+        var next = now + parsed.Value!.Value;
+        var nowLocal = TimeZoneInfo.ConvertTime(now, time.LocalTimeZone);
+        var nextLocal = TimeZoneInfo.ConvertTime(next, time.LocalTimeZone);
+        var formatted = nextLocal.Date == nowLocal.Date
+            ? $"{nextLocal:HH:mm}"
+            : ReminderFormat.FormatDateTime(next, time.LocalTimeZone);
+        return ($"{formatted} に再通知", false);
+    }
+
+    private string? SubmitSnooze(string title, string text)
+    {
+        var parsed = ScheduleParser.ParseDuration(text);
+        if (!parsed.IsSuccess)
+        {
+            return parsed.Error;
+        }
+        Snooze(title, parsed.Value!.Value);
+        return null;
     }
 
     private void Snooze(string title, TimeSpan delay)
