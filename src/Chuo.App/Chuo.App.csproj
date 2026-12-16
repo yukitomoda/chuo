@@ -4,6 +4,7 @@
     <OutputType>WinExe</OutputType>
     <AssemblyName>chuo</AssemblyName>
     <RootNamespace>Chuo.App</RootNamespace>
+    <ApplicationIcon>Assets\chuo.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <!-- プラグインを動的に読み込むため、NativeAOT ではなく ReadyToRun を使う（設計 1 章） -->
     <PublishReadyToRun>true</PublishReadyToRun>
@@ -16,7 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <AvaloniaResource Include="Assets\**" />
+    <AvaloniaResource Include="Assets\chuo.png" />
     <None Include="skins\**" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

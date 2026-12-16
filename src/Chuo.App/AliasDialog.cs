@@ -16,6 +16,7 @@ public sealed class AliasDialog : Window
     public AliasDialog(string itemTitle, IEnumerable<string> aliases)
     {
         Title = "エイリアス";
+        Icon = App.LoadWindowIcon();
         Width = 420;
         SizeToContent = SizeToContent.Height;
         CanResize = false;

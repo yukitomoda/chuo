@@ -18,6 +18,12 @@ public sealed class App(IHost host, bool showOnStart, bool openSettingsOnStart) 
 {
     private IDisposable? _hotkey;
 
+    internal static WindowIcon LoadWindowIcon()
+    {
+        using var icon = AssetLoader.Open(new Uri("avares://chuo/Assets/chuo.png"));
+        return new WindowIcon(icon);
+    }
+
     public override void Initialize()
     {
         Styles.Add(new FluentTheme());
@@ -109,10 +115,9 @@ public sealed class App(IHost host, bool showOnStart, bool openSettingsOnStart) 
             UpdateItem();
             updates.Changed += UpdateItem;
 
-            using var icon = AssetLoader.Open(new Uri("avares://chuo/Assets/chuo.png"));
             var tray = new TrayIcon
             {
-                Icon = new WindowIcon(icon),
+                Icon = LoadWindowIcon(),
                 ToolTipText = "chuo",
                 Menu =
                 [

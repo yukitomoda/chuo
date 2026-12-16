@@ -62,6 +62,7 @@ public sealed class SettingsWindow : Window
         _logger = logger;
 
         Title = "chuo の設定";
+        Icon = App.LoadWindowIcon();
         Width = 860;
         Height = 620;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
