@@ -23,6 +23,7 @@ public sealed class SkinService : IDisposable
     private readonly Timer _reloadTimer;
     private FileSystemWatcher? _watcher;
     private string _id;
+    private string[] _watchedDirectories = [];
 
     public SkinService(IOptionsMonitor<ChuoSettings> settings, ILogger<SkinService> logger)
     {
@@ -30,6 +31,7 @@ public sealed class SkinService : IDisposable
         _logger = logger;
         _id = settings.CurrentValue.Skin;
         Current = Load(_id);
+        UpdateWatchedDirectories(skinChanged: true);
         _reloadTimer = new Timer(_ => Dispatcher.UIThread.Post(Reload));
         _settingsChange = settings.OnChange(s =>
         {
@@ -73,10 +75,52 @@ public sealed class SkinService : IDisposable
 
     private void Reload()
     {
-        _id = _settings.CurrentValue.Skin;
+        var nextId = _settings.CurrentValue.Skin;
+        var skinChanged = !nextId.Equals(_id, StringComparison.OrdinalIgnoreCase);
+        _id = nextId;
         Current = Load(_id);
+        UpdateWatchedDirectories(skinChanged);
         ApplyThemeVariant();
         Changed?.Invoke();
+    }
+
+    private void UpdateWatchedDirectories(bool skinChanged)
+    {
+        if (_id.Length == 0)
+        {
+            _watchedDirectories = [];
+            return;
+        }
+        // 編集中の一時的な構文エラーで読み込みに失敗したときは、親スキンの監視対象を落とさない
+        if (Current is null && !skinChanged && _watchedDirectories.Length > 0)
+        {
+            return;
+        }
+        var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            Path.Combine(Catalog.Directory, _id),
+        };
+        if (Current is not null)
+        {
+            foreach (var dir in Current.SourceDirectories)
+            {
+                directories.Add(dir);
+            }
+        }
+        _watchedDirectories = [.. directories];
+    }
+
+    private bool IsWatchedPath(string fullPath)
+    {
+        foreach (var dir in _watchedDirectories)
+        {
+            if (fullPath.Equals(dir, StringComparison.OrdinalIgnoreCase)
+                || fullPath.StartsWith(dir + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Skin? Load(string id)
@@ -92,7 +136,7 @@ public sealed class SkinService : IDisposable
         }
     }
 
-    /// <summary>スキンのフォルダがあれば、中のファイルの変更を監視する。今のスキンのものが変わったら読み直す。</summary>
+    /// <summary>スキンのフォルダがあれば、中のファイルの変更を監視する。今のスキンと継承元のいずれかが変わったら読み直す。</summary>
     private void WatchDirectory()
     {
         if (_watcher is not null || !Directory.Exists(Catalog.Directory))
@@ -104,9 +148,7 @@ public sealed class SkinService : IDisposable
             _watcher = new FileSystemWatcher(Catalog.Directory) { IncludeSubdirectories = true };
             FileSystemEventHandler changed = (_, e) =>
             {
-                var skinDirectory = Path.Combine(Catalog.Directory, _id);
-                if (_id.Length > 0 && (e.FullPath.Equals(skinDirectory, StringComparison.OrdinalIgnoreCase)
-                    || e.FullPath.StartsWith(skinDirectory + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+                if (IsWatchedPath(e.FullPath))
                 {
                     _reloadTimer.Change(ReloadDelay, Timeout.InfiniteTimeSpan);
                 }

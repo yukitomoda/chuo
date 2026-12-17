@@ -208,9 +208,13 @@ public sealed class SkinTests : IDisposable
         Assert.Equal(ExpectedNames(typeof(SkinWindowSize)), SchemaPropertyNames(props.GetProperty("window")));
         Assert.Equal(ExpectedNames(typeof(SkinColors)), SchemaPropertyNames(props.GetProperty("colors")));
         Assert.Equal(ExpectedNames(typeof(SkinImage)), SchemaPropertyNames(props.GetProperty("backgroundImage")));
-        Assert.Equal(
-            [.. Enum.GetNames<SkinBase>().Select(JsonNamingPolicy.CamelCase.ConvertName)],
-            SchemaEnumValues(props.GetProperty("base")));
+        var baseAnyOf = props.GetProperty("base").GetProperty("anyOf").EnumerateArray().ToList();
+        var baseEnum = SchemaEnumValues(baseAnyOf[0]);
+        foreach (var builtIn in Enum.GetNames<SkinBase>().Select(JsonNamingPolicy.CamelCase.ConvertName))
+        {
+            Assert.Contains(builtIn, baseEnum);
+        }
+        Assert.Contains(baseAnyOf, item => item.TryGetProperty("type", out var t) && t.GetString() == "string");
         Assert.Equal(
             [.. Enum.GetNames<SkinImageStretch>().Select(JsonNamingPolicy.CamelCase.ConvertName)],
             SchemaEnumValues(props.GetProperty("backgroundImage").GetProperty("properties").GetProperty("stretch")));
@@ -300,5 +304,175 @@ public sealed class SkinTests : IDisposable
         Assert.Equal("#FF8800", custom.Border);
         Assert.Equal("#FF8800", custom.Accent);
         Assert.Equal("#E6EAF5", custom.Text);
+    }
+
+    [Fact]
+    public void base_に別スキンを指定して再帰的にカスケードできる()
+    {
+        Write("parent", """
+            {
+              "name": "親スキン",
+              "base": "dark",
+              "font": { "family": "Meiryo", "titleSize": 18 },
+              "window": { "width": 720 },
+              "colors": { "background": "#181B28", "text": "#EEEEEE", "selected": "#223344" },
+              "notification": { "width": 420, "colors": { "accent": "#7AA2F7" } }
+            }
+            """);
+        Write("middle", """
+            {
+              "name": "中間スキン",
+              "base": "parent",
+              "colors": { "text": "#FFFFFF", "hover": "#334455" },
+              "notification": { "font": { "titleSize": 18 } }
+            }
+            """);
+        Write("child", """
+            {
+              "base": "middle",
+              "colors": { "background": "#220033" },
+              "notification": { "colors": { "border": "#FF8800" } }
+            }
+            """);
+
+        var skin = _catalog.Load("child")!;
+
+        // 継承元の名前は引き継がず、自身のフォルダ名を使う
+        Assert.Equal("child", skin.Name);
+        Assert.Equal(SkinBase.Dark, skin.Base);
+        Assert.Equal("Meiryo", skin.FontFamily);
+        Assert.Equal(18, skin.TitleFontSize);
+        Assert.Equal(720, skin.Width);
+        Assert.Equal("#220033", skin.Colors.Background);
+        Assert.Equal("#FFFFFF", skin.Colors.Text);
+        // subtext は未指定なので、上書き後の text（#FFFFFF）から導出される
+        Assert.Equal("#FFFFFF", skin.Colors.Subtext);
+        Assert.Equal("#223344", skin.Colors.Selected);
+        Assert.Equal("#334455", skin.Colors.Hover);
+        // notification も階層をまたいでマージされ、未指定の background は上書き後の colors.background を引き継ぐ
+        Assert.Equal(420, skin.Notification.Width);
+        Assert.Equal(18, skin.Notification.TitleFontSize);
+        Assert.Equal("#220033", skin.Notification.Background);
+        Assert.Equal("#7AA2F7", skin.Notification.Accent);
+        Assert.Equal("#FF8800", skin.Notification.Border);
+        // 監視対象フォルダに親・中間・子がすべて含まれる
+        Assert.Equal(3, skin.SourceDirectories.Count);
+        Assert.Contains(Path.Combine(_root, "parent"), skin.SourceDirectories);
+        Assert.Contains(Path.Combine(_root, "middle"), skin.SourceDirectories);
+        Assert.Contains(Path.Combine(_root, "child"), skin.SourceDirectories);
+    }
+
+    [Fact]
+    public void カスケード時に背景画像の引き継ぎと部分上書きと明示的nullでの解除ができる()
+    {
+        Write("with-bg", """
+            {
+              "base": "dark",
+              "colors": { "background": "#181B28" },
+              "backgroundImage": { "path": "wall.png", "opacity": 0.4, "stretch": "uniform" }
+            }
+            """);
+        Write("tweak-opacity", """
+            {
+              "base": "with-bg",
+              "backgroundImage": { "opacity": 0.2 }
+            }
+            """);
+        Write("clear-bg-null", """
+            {
+              "base": "with-bg",
+              "colors": { "background": null },
+              "backgroundImage": null
+            }
+            """);
+        Write("clear-bg-path", """
+            {
+              "base": "with-bg",
+              "backgroundImage": { "path": null }
+            }
+            """);
+
+        var tweaked = _catalog.Load("tweak-opacity")!;
+        Assert.Equal(Path.Combine(_root, "with-bg", "wall.png"), tweaked.BackgroundImagePath);
+        Assert.Equal(0.2, tweaked.BackgroundImageOpacity);
+        Assert.Equal(SkinImageStretch.Uniform, tweaked.BackgroundImageStretch);
+
+        var clearedNull = _catalog.Load("clear-bg-null")!;
+        Assert.Null(clearedNull.Colors.Background);
+        Assert.Null(clearedNull.BackgroundImagePath);
+
+        var clearedPath = _catalog.Load("clear-bg-path")!;
+        Assert.Null(clearedPath.BackgroundImagePath);
+    }
+
+    [Fact]
+    public void 同梱プリセットを_base_にして別IDや同IDでカスタマイズできる()
+    {
+        var bundled = Path.Combine(_root, "bundled");
+        var user = Path.Combine(_root, "user");
+        Directory.CreateDirectory(Path.Combine(bundled, "amber-coast"));
+        File.WriteAllText(Path.Combine(bundled, "amber-coast", SkinCatalog.FileName), """
+            {
+              "name": "夕暮れの海岸",
+              "base": "dark",
+              "colors": { "background": "#231A2D", "text": "#FFF6EE", "link": "#FFB98A" },
+              "backgroundImage": { "path": "amber-coast.png", "opacity": 0.48 }
+            }
+            """);
+
+        // 別 ID でプリセットを継承
+        Directory.CreateDirectory(Path.Combine(user, "my-amber"));
+        File.WriteAllText(Path.Combine(user, "my-amber", SkinCatalog.FileName), """
+            {
+              "name": "カスタム夕暮れ",
+              "base": "amber-coast",
+              "notification": { "width": 480 }
+            }
+            """);
+
+        // 同じ ID でプリセットを上書きしつつ base にプリセット自身を指定
+        Directory.CreateDirectory(Path.Combine(user, "amber-coast"));
+        File.WriteAllText(Path.Combine(user, "amber-coast", SkinCatalog.FileName), """
+            {
+              "name": "夕暮れの海岸（広め）",
+              "base": "amber-coast",
+              "window": { "width": 800 }
+            }
+            """);
+
+        var catalog = new SkinCatalog(user, bundled);
+
+        var myAmber = catalog.Load("my-amber")!;
+        Assert.Equal("カスタム夕暮れ", myAmber.Name);
+        Assert.Equal(SkinBase.Dark, myAmber.Base);
+        Assert.Equal("#231A2D", myAmber.Colors.Background);
+        Assert.Equal(Path.Combine(bundled, "amber-coast", "amber-coast.png"), myAmber.BackgroundImagePath);
+        Assert.Equal(480, myAmber.Notification.Width);
+
+        var overridden = catalog.Load("amber-coast")!;
+        Assert.Equal("夕暮れの海岸（広め）", overridden.Name);
+        Assert.Equal(SkinBase.Dark, overridden.Base);
+        Assert.Equal("#231A2D", overridden.Colors.Background);
+        Assert.Equal(800, overridden.Width);
+        Assert.Equal(Path.Combine(bundled, "amber-coast", "amber-coast.png"), overridden.BackgroundImagePath);
+    }
+
+    [Fact]
+    public void base_の循環参照や存在しないスキンや不正なIDは例外になる()
+    {
+        Write("self", """{ "base": "self" }""");
+        Write("a", """{ "base": "b" }""");
+        Write("b", """{ "base": "a" }""");
+        Write("missing-base", """{ "base": "no-such-skin" }""");
+        Write("bad-path", """{ "base": "../outside" }""");
+
+        var selfEx = Assert.Throws<InvalidDataException>(() => _catalog.Load("self"));
+        Assert.Contains("循環", selfEx.Message);
+
+        var cycleEx = Assert.Throws<InvalidDataException>(() => _catalog.Load("a"));
+        Assert.Contains("循環", cycleEx.Message);
+
+        Assert.Throws<FileNotFoundException>(() => _catalog.Load("missing-base"));
+        Assert.Throws<InvalidDataException>(() => _catalog.Load("bad-path"));
     }
 }

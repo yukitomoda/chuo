@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Chuo.Core.Skins;
@@ -27,15 +28,16 @@ public enum SkinImageStretch
 }
 
 /// <summary>
-/// スキンのフォルダの <c>skin.jsonc</c>（設計 8.1）。省いた値は <see cref="Base"/> の既定を使う。
+/// スキンのフォルダの <c>skin.jsonc</c>（設計 8.1）。省いた値は <see cref="Base"/> で指定したスキンの値を引き継ぐ。
 /// 色は <c>#RRGGBB</c> か <c>#AARRGGBB</c>。
 /// </summary>
 public sealed class SkinFile
 {
-    /// <summary>設定画面に出す名前。省けばフォルダの名前。</summary>
+    /// <summary>設定画面に出す名前。省けばフォルダの名前（ベースのスキンからは引き継がない）。</summary>
     public string? Name { get; set; }
 
-    public SkinBase Base { get; set; } = SkinBase.Light;
+    /// <summary>土台にするスキンの ID（<c>light</c> / <c>dark</c>、同梱プリセット、または別のスキンのフォルダ名）。省けば <c>light</c>。</summary>
+    public string? Base { get; set; }
 
     public SkinFont? Font { get; set; }
 
@@ -99,9 +101,9 @@ public sealed class SkinImage
     public string? Path { get; set; }
 
     /// <summary>画像の不透明度（0〜1）。文字を読みやすくするため、薄くして使う。</summary>
-    public double Opacity { get; set; } = 1;
+    public double? Opacity { get; set; }
 
-    public SkinImageStretch Stretch { get; set; } = SkinImageStretch.UniformToFill;
+    public SkinImageStretch? Stretch { get; set; }
 }
 
 /// <summary>通知ウィンドウ（リマインダーなど）の大きさ・文字・色。省いた値はスキンの設定や既定を使う。</summary>
@@ -143,6 +145,7 @@ public sealed class SkinNotificationColors
 /// <summary>既定と合わせた、実際に使うスキン。</summary>
 /// <param name="Id">設定に書く値（<see cref="SkinCatalog.Light"/>、<see cref="SkinCatalog.Dark"/>、またはフォルダの名前）。</param>
 /// <param name="BackgroundImagePath">背景の画像のフルパス。なければ null。</param>
+/// <param name="SourceDirectories">このスキンと継承元（<c>base</c>）のフォルダ一覧。ファイル監視に使う。</param>
 public sealed record Skin(
     string Id,
     string Name,
@@ -156,7 +159,8 @@ public sealed record Skin(
     string? BackgroundImagePath,
     double BackgroundImageOpacity,
     SkinImageStretch BackgroundImageStretch,
-    NotificationSkin Notification);
+    NotificationSkin Notification,
+    IReadOnlyList<string> SourceDirectories);
 
 /// <summary>実際に使う通知ウィンドウの見た目。</summary>
 public sealed record NotificationSkin(
@@ -212,6 +216,12 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
         Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase) },
     };
 
+    private static readonly JsonDocumentOptions DocumentOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
     public string Directory { get; } = directory;
 
     /// <summary>本体に同梱するプリセットスキンのフォルダ。なければ null。</summary>
@@ -219,8 +229,8 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
 
     /// <summary>同梱のスキン。今のランチャーの見た目と同じ値。</summary>
     public static Skin BuiltIn(SkinBase @base) => @base == SkinBase.Dark
-        ? Create(Dark, "ダーク", @base, null, null, null, null)
-        : Create(Light, "ライト", @base, null, null, null, null);
+        ? Create(Dark, "ダーク", @base, null, null, null, null, [])
+        : Create(Light, "ライト", @base, null, null, null, null, []);
 
     /// <summary>選べるスキン（OS に従う、ライト、ダーク、プリセット、ユーザーが置いたスキンの順）。</summary>
     public IReadOnlyList<(string Id, string Name)> List()
@@ -284,34 +294,199 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
 
     private Skin LoadFromDirectory(string id)
     {
-        var folder = ResolveSkinFolder(id);
-        return FromFile(id, folder, ReadFromFolder(folder));
+        var visitedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var chainIds = new List<string>();
+        var layers = new List<(string Folder, JsonObject Json)>();
+        var currentId = id;
+        SkinBase rootBase;
+
+        while (true)
+        {
+            if (!IsValidSkinId(currentId))
+            {
+                throw new InvalidDataException($"スキンの ID が不正です: '{currentId}'");
+            }
+
+            var (folder, filePath) = ResolveSkinFile(currentId, visitedPaths);
+            if (filePath is null)
+            {
+                if (HasAnySkinFile(currentId))
+                {
+                    chainIds.Add(currentId);
+                    throw new InvalidDataException($"スキンの base が循環しています: {string.Join(" -> ", chainIds)}");
+                }
+                var message = layers.Count == 0
+                    ? $"スキン '{currentId}' が見つかりません"
+                    : $"ベースに指定されたスキン '{currentId}' が見つかりません";
+                throw new FileNotFoundException(message, Path.Combine(folder, FileName));
+            }
+
+            visitedPaths.Add(filePath);
+            chainIds.Add(currentId);
+
+            var json = ReadJsonObject(filePath);
+            NormalizeBackgroundImagePath(json, folder);
+            layers.Add((folder, json));
+
+            var rawBase = ReadBaseId(json);
+            if (string.IsNullOrWhiteSpace(rawBase) || rawBase.Equals(Light, StringComparison.OrdinalIgnoreCase))
+            {
+                rootBase = SkinBase.Light;
+                break;
+            }
+            if (rawBase.Equals(Dark, StringComparison.OrdinalIgnoreCase))
+            {
+                rootBase = SkinBase.Dark;
+                break;
+            }
+
+            currentId = rawBase.Trim();
+        }
+
+        // 継承元の最も古いレイヤーから順にマージし、要求されたスキン（layers[0]）を最優先にする
+        var merged = new JsonObject();
+        for (var i = layers.Count - 1; i >= 0; i--)
+        {
+            MergeObjects(merged, layers[i].Json);
+        }
+
+        // name は継承せず、要求されたスキン自身の name（省けばフォルダ名）を使う
+        var ownName = ReadStringProperty(layers[0].Json, "name");
+        RemovePropertyIgnoreCase(merged, "name");
+        RemovePropertyIgnoreCase(merged, "base");
+
+        var file = merged.Deserialize<SkinFile>(JsonOptions)
+            ?? throw new JsonException($"{id} のスキン定義が空");
+        var sourceDirectories = layers.Select(l => l.Folder).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        return FromFile(id, ownName ?? id, rootBase, file, sourceDirectories);
     }
 
-    /// <summary>ユーザーのスキンのフォルダを優先し、なければ同梱のプリセットスキンのフォルダを返す。</summary>
-    private string ResolveSkinFolder(string id)
+    private static bool IsValidSkinId(string id) =>
+        id.Length > 0
+        && id is not "." and not ".."
+        && id.IndexOfAny(['/', '\\', ':', Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]) < 0;
+
+    /// <summary>
+    /// ユーザーのスキンのフォルダを優先し、なければ同梱のプリセットスキンのフォルダからファイルを探す。
+    /// ユーザーがプリセットと同じ ID のスキンで自身の ID を <c>base</c> に書いたときは、
+    /// 既に辿ったユーザー側を飛ばして同梱プリセットを親として見つけられるようにする。
+    /// </summary>
+    private (string Folder, string? FilePath) ResolveSkinFile(string id, HashSet<string> visitedPaths)
     {
         var userFolder = Path.Combine(Directory, id);
-        if (ResolveFilePath(userFolder) is not null)
+        if (ResolveFilePath(userFolder) is { } userPath && !visitedPaths.Contains(userPath))
         {
-            return userFolder;
+            return (userFolder, userPath);
         }
         if (BundledDirectory is not null)
         {
             var bundledFolder = Path.Combine(BundledDirectory, id);
-            if (ResolveFilePath(bundledFolder) is not null)
+            if (ResolveFilePath(bundledFolder) is { } bundledPath && !visitedPaths.Contains(bundledPath))
             {
-                return bundledFolder;
+                return (bundledFolder, bundledPath);
             }
         }
-        return userFolder;
+        return (userFolder, null);
     }
+
+    private bool HasAnySkinFile(string id) =>
+        ResolveFilePath(Path.Combine(Directory, id)) is not null
+        || (BundledDirectory is not null && ResolveFilePath(Path.Combine(BundledDirectory, id)) is not null);
 
     private static SkinFile ReadFromFolder(string folder)
     {
         var path = ResolveFilePath(folder) ?? Path.Combine(folder, FileName);
         return JsonSerializer.Deserialize<SkinFile>(File.ReadAllText(path), JsonOptions)
             ?? throw new JsonException($"{Path.GetFileName(path)} が空");
+    }
+
+    private static JsonObject ReadJsonObject(string path)
+    {
+        var node = JsonNode.Parse(File.ReadAllText(path), documentOptions: DocumentOptions);
+        return node as JsonObject ?? throw new JsonException($"{Path.GetFileName(path)} はオブジェクトである必要があります");
+    }
+
+    private static string? ReadBaseId(JsonObject json)
+    {
+        var key = FindPropertyKeyIgnoreCase(json, "base");
+        if (key is null)
+        {
+            return null;
+        }
+        var node = json[key];
+        if (node is null)
+        {
+            return null;
+        }
+        if (node is JsonValue value && value.TryGetValue<string>(out var text))
+        {
+            return text;
+        }
+        throw new JsonException("base は文字列で指定してください");
+    }
+
+    private static string? ReadStringProperty(JsonObject json, string propertyName)
+    {
+        var key = FindPropertyKeyIgnoreCase(json, propertyName);
+        return key is not null && json[key] is JsonValue value && value.TryGetValue<string>(out var text)
+            ? text
+            : null;
+    }
+
+    /// <summary>各レイヤーの背景画像の相対パスを、そのレイヤー自身のフォルダ基準のフルパスに直してからマージする。</summary>
+    private static void NormalizeBackgroundImagePath(JsonObject json, string folder)
+    {
+        var bgKey = FindPropertyKeyIgnoreCase(json, "backgroundImage");
+        if (bgKey is null || json[bgKey] is not JsonObject bg)
+        {
+            return;
+        }
+        var pathKey = FindPropertyKeyIgnoreCase(bg, "path");
+        if (pathKey is null || bg[pathKey] is not JsonValue value || !value.TryGetValue<string>(out var path) || path.Length == 0)
+        {
+            return;
+        }
+        bg[pathKey] = Path.GetFullPath(Path.Combine(folder, path));
+    }
+
+    private static void MergeObjects(JsonObject target, JsonObject source)
+    {
+        foreach (var (key, value) in source)
+        {
+            var existingKey = FindPropertyKeyIgnoreCase(target, key);
+            if (value is JsonObject sourceChild
+                && existingKey is not null
+                && target[existingKey] is JsonObject targetChild)
+            {
+                MergeObjects(targetChild, sourceChild);
+                continue;
+            }
+            if (existingKey is not null && existingKey != key)
+            {
+                target.Remove(existingKey);
+            }
+            target[key] = value?.DeepClone();
+        }
+    }
+
+    private static string? FindPropertyKeyIgnoreCase(JsonObject obj, string name)
+    {
+        foreach (var (key, _) in obj)
+        {
+            if (key.Equals(name, StringComparison.OrdinalIgnoreCase))
+            {
+                return key;
+            }
+        }
+        return null;
+    }
+
+    private static void RemovePropertyIgnoreCase(JsonObject obj, string name)
+    {
+        if (FindPropertyKeyIgnoreCase(obj, name) is { } key)
+        {
+            obj.Remove(key);
+        }
     }
 
     /// <summary><c>skin.jsonc</c> を優先し、なければ互換のため <c>skin.json</c> を返す。</summary>
@@ -326,12 +501,10 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
         return File.Exists(legacy) ? legacy : null;
     }
 
-    private static Skin FromFile(string id, string folder, SkinFile file)
+    private static Skin FromFile(string id, string name, SkinBase rootBase, SkinFile file, IReadOnlyList<string> sourceDirectories)
     {
-        var image = file.BackgroundImage?.Path is { Length: > 0 } path
-            ? Path.GetFullPath(Path.Combine(folder, path))
-            : null;
-        return Create(id, file.Name ?? id, file.Base, file.Font, file.Window, file.Colors, file.Notification) with
+        var image = file.BackgroundImage?.Path is { Length: > 0 } path ? path : null;
+        return Create(id, name, rootBase, file.Font, file.Window, file.Colors, file.Notification, sourceDirectories) with
         {
             BackgroundImagePath = image,
             BackgroundImageOpacity = Math.Clamp(file.BackgroundImage?.Opacity ?? 1, 0, 1),
@@ -341,7 +514,7 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
 
     private static Skin Create(
         string id, string name, SkinBase @base, SkinFont? font, SkinWindowSize? window,
-        SkinColors? colors, SkinNotification? notification)
+        SkinColors? colors, SkinNotification? notification, IReadOnlyList<string> sourceDirectories)
     {
         var dark = @base == SkinBase.Dark;
         var palette = new SkinPalette(
@@ -384,7 +557,8 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
             BackgroundImagePath: null,
             BackgroundImageOpacity: 1,
             BackgroundImageStretch: SkinImageStretch.UniformToFill,
-            Notification: notificationSkin);
+            Notification: notificationSkin,
+            SourceDirectories: sourceDirectories);
     }
 
     private static double Positive(double? value, double fallback) => value is > 0 ? value.Value : fallback;
@@ -412,7 +586,7 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
           "$schema": "../skin.schema.json",
           // 設定画面に出す名前
           "name": "見本",
-          // light か dark。Fluent のテーマと、省いた値の既定を決める
+          // light・dark・同梱プリセット（midnight など）、または別のスキン名を指定して引き継げる
           "base": "dark",
           "font": { "family": null, "inputSize": 22, "titleSize": 15, "subtitleSize": 11 },
           "window": { "width": 680 },
@@ -456,7 +630,7 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
         {
           "$schema": "http://json-schema.org/draft-07/schema#",
           "title": "chuo スキン",
-          "description": "chuo のスキンの設定（skin.jsonc）。省いた値は base の既定を使う。",
+          "description": "chuo のスキンの設定（skin.jsonc）。省いた値は base で指定したスキンの値を引き継ぐ。",
           "type": "object",
           "additionalProperties": false,
           "properties": {
@@ -465,17 +639,33 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
             },
             "name": {
               "type": ["string", "null"],
-              "description": "設定画面に出す名前。省けばフォルダの名前。"
+              "description": "設定画面に出す名前。省けばフォルダの名前（ベースのスキンからは引き継がない）。"
             },
             "base": {
-              "type": "string",
-              "enum": ["light", "dark"],
-              "enumDescriptions": [
-                "ライトテーマを土台にする",
-                "ダークテーマを土台にする"
-              ],
+              "type": ["string", "null"],
               "default": "light",
-              "description": "スキンの土台。Fluent のライト／ダークと、省いた値の既定を決める。"
+              "description": "土台にするスキンの ID。light / dark、同梱プリセット（midnight、paper、morning-valley、amber-coast、moonlit-lake）、または skins フォルダ内の別スキン名を指定できる。省くと light。",
+              "anyOf": [
+                {
+                  "enum": ["light", "dark", "midnight", "paper", "morning-valley", "amber-coast", "moonlit-lake"],
+                  "enumDescriptions": [
+                    "ライトテーマを土台にする",
+                    "ダークテーマを土台にする",
+                    "プリセット「ミッドナイト」を土台にする",
+                    "プリセット「ウォームペーパー」を土台にする",
+                    "プリセット「朝の渓谷」を土台にする",
+                    "プリセット「夕暮れの海岸」を土台にする",
+                    "プリセット「月夜の湖」を土台にする"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "font": {
               "type": ["object", "null"],
