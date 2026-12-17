@@ -208,9 +208,14 @@ public sealed class SkinTests : IDisposable
         Assert.Equal(ExpectedNames(typeof(SkinWindowSize)), SchemaPropertyNames(props.GetProperty("window")));
         Assert.Equal(ExpectedNames(typeof(SkinColors)), SchemaPropertyNames(props.GetProperty("colors")));
         Assert.Equal(ExpectedNames(typeof(SkinImage)), SchemaPropertyNames(props.GetProperty("backgroundImage")));
-        Assert.Equal(
-            [.. Enum.GetNames<SkinBase>().Select(JsonNamingPolicy.CamelCase.ConvertName)],
-            SchemaEnumValues(props.GetProperty("base")));
+        var baseAnyOf = props.GetProperty("base").GetProperty("anyOf").EnumerateArray().ToList();
+        var baseEnum = SchemaEnumValues(baseAnyOf[0]);
+        Assert.Contains(SkinCatalog.Base, baseEnum);
+        foreach (var builtIn in Enum.GetNames<SkinBase>().Select(JsonNamingPolicy.CamelCase.ConvertName))
+        {
+            Assert.Contains(builtIn, baseEnum);
+        }
+        Assert.Contains(baseAnyOf, item => item.TryGetProperty("type", out var t) && t.GetString() == "string");
         Assert.Equal(
             [.. Enum.GetNames<SkinImageStretch>().Select(JsonNamingPolicy.CamelCase.ConvertName)],
             SchemaEnumValues(props.GetProperty("backgroundImage").GetProperty("properties").GetProperty("stretch")));
@@ -300,5 +305,267 @@ public sealed class SkinTests : IDisposable
         Assert.Equal("#FF8800", custom.Border);
         Assert.Equal("#FF8800", custom.Accent);
         Assert.Equal("#E6EAF5", custom.Text);
+    }
+
+    [Fact]
+    public void base_に別スキンを指定して再帰的にカスケードできる()
+    {
+        Write("parent", """
+            {
+              "name": "親スキン",
+              "base": "dark",
+              "font": { "family": "Meiryo", "titleSize": 18 },
+              "window": { "width": 720 },
+              "colors": { "background": "#181B28", "text": "#EEEEEE", "selected": "#223344" },
+              "notification": { "width": 420, "colors": { "accent": "#7AA2F7" } }
+            }
+            """);
+        Write("middle", """
+            {
+              "name": "中間スキン",
+              "base": "parent",
+              "colors": { "text": "#FFFFFF", "hover": "#334455" },
+              "notification": { "font": { "titleSize": 18 } }
+            }
+            """);
+        Write("child", """
+            {
+              "base": "middle",
+              "colors": { "background": "#220033" },
+              "notification": { "colors": { "border": "#FF8800" } }
+            }
+            """);
+
+        var skin = _catalog.Load("child")!;
+
+        // 継承元の名前は引き継がず、自身のフォルダ名を使う
+        Assert.Equal("child", skin.Name);
+        Assert.Equal(SkinBase.Dark, skin.Base);
+        Assert.Equal("Meiryo", skin.FontFamily);
+        Assert.Equal(18, skin.TitleFontSize);
+        Assert.Equal(720, skin.Width);
+        Assert.Equal("#220033", skin.Colors.Background);
+        Assert.Equal("#FFFFFF", skin.Colors.Text);
+        // subtext は未指定なので、上書き後の text（#FFFFFF）から導出される
+        Assert.Equal("#FFFFFF", skin.Colors.Subtext);
+        Assert.Equal("#223344", skin.Colors.Selected);
+        Assert.Equal("#334455", skin.Colors.Hover);
+        // notification も階層をまたいでマージされ、未指定の background は上書き後の colors.background を引き継ぐ
+        Assert.Equal(420, skin.Notification.Width);
+        Assert.Equal(18, skin.Notification.TitleFontSize);
+        Assert.Equal("#220033", skin.Notification.Background);
+        Assert.Equal("#7AA2F7", skin.Notification.Accent);
+        Assert.Equal("#FF8800", skin.Notification.Border);
+        // 監視対象フォルダに親・中間・子に加えて dark と base も含まれる
+        Assert.Contains(Path.Combine(_root, "parent"), skin.SourceDirectories);
+        Assert.Contains(Path.Combine(_root, "middle"), skin.SourceDirectories);
+        Assert.Contains(Path.Combine(_root, "child"), skin.SourceDirectories);
+        Assert.Contains(Path.Combine(_root, SkinCatalog.Dark), skin.SourceDirectories);
+        Assert.Contains(Path.Combine(_root, SkinCatalog.Base), skin.SourceDirectories);
+    }
+
+    [Fact]
+    public void 共通の土台_base_は_light_や_dark_やすべてのスキンに引き継がれる()
+    {
+        // skins/base/skin.jsonc を置くと light・dark・別スキンすべてに共通の既定として効く
+        Write("base", """
+            {
+              "font": { "family": "BIZ UDGothic", "titleSize": 17 },
+              "window": { "width": 740 },
+              "colors": { "error": "#FF2244" },
+              "notification": { "width": 440 }
+            }
+            """);
+        Write("dark", """
+            {
+              "base": "base",
+              "colors": { "background": "#121212" }
+            }
+            """);
+        Write("custom-dark", """
+            {
+              "name": "カスタムダーク",
+              "base": "dark",
+              "colors": { "selected": "#335577" }
+            }
+            """);
+        Write("from-base", """
+            {
+              "name": "ベース直系",
+              "base": "base",
+              "colors": { "selected": "#AACCFF" }
+            }
+            """);
+
+        // base・light・dark 自体は一覧の重複項目にならない
+        var ids = _catalog.List().Select(s => s.Id).ToList();
+        Assert.DoesNotContain(SkinCatalog.Base, ids);
+        Assert.Equal(1, ids.Count(i => i == SkinCatalog.Light));
+        Assert.Equal(1, ids.Count(i => i == SkinCatalog.Dark));
+
+        var baseSkin = _catalog.Load(SkinCatalog.Base)!;
+        Assert.Equal("BIZ UDGothic", baseSkin.FontFamily);
+        Assert.Equal(740, baseSkin.Width);
+        Assert.Equal(440, baseSkin.Notification.Width);
+
+        // light は base を継承しつつライトテーマの色を使う
+        var light = _catalog.Load(SkinCatalog.Light)!;
+        Assert.Equal(SkinBase.Light, light.Base);
+        Assert.Equal("BIZ UDGothic", light.FontFamily);
+        Assert.Equal(17, light.TitleFontSize);
+        Assert.Equal(740, light.Width);
+        Assert.Equal("#E4000000", light.Colors.Text);
+        Assert.Equal("#FF2244", light.Colors.Error);
+        Assert.Equal(440, light.Notification.Width);
+
+        // dark は base を継承し、さらに skins/dark の上書きも効く
+        var dark = _catalog.Load(SkinCatalog.Dark)!;
+        Assert.Equal(SkinBase.Dark, dark.Base);
+        Assert.Equal("BIZ UDGothic", dark.FontFamily);
+        Assert.Equal(740, dark.Width);
+        Assert.Equal("#121212", dark.Colors.Background);
+        Assert.Equal("#FFFFFFFF", dark.Colors.Text);
+        Assert.Equal("#FF2244", dark.Colors.Error);
+        Assert.Equal(440, dark.Notification.Width);
+
+        // dark を継承したカスタムスキンも base → dark → custom-dark の順で引き継ぐ
+        var customDark = _catalog.Load("custom-dark")!;
+        Assert.Equal(SkinBase.Dark, customDark.Base);
+        Assert.Equal("BIZ UDGothic", customDark.FontFamily);
+        Assert.Equal(740, customDark.Width);
+        Assert.Equal("#121212", customDark.Colors.Background);
+        Assert.Equal("#335577", customDark.Colors.Selected);
+        Assert.Equal("#FF2244", customDark.Colors.Error);
+        Assert.Equal(440, customDark.Notification.Width);
+
+        // base を直接指定しても継承できる
+        var fromBase = _catalog.Load("from-base")!;
+        Assert.Equal(SkinBase.Light, fromBase.Base);
+        Assert.Equal("BIZ UDGothic", fromBase.FontFamily);
+        Assert.Equal(740, fromBase.Width);
+        Assert.Equal("#AACCFF", fromBase.Colors.Selected);
+    }
+
+    [Fact]
+    public void base_スキンに別の_base_を書くとエラーになる()
+    {
+        Write("base", """{ "base": "dark" }""");
+
+        var ex = Assert.Throws<InvalidDataException>(() => _catalog.Load(SkinCatalog.Light));
+        Assert.Contains("base", ex.Message);
+    }
+
+    [Fact]
+    public void カスケード時に背景画像の引き継ぎと部分上書きと明示的nullでの解除ができる()
+    {
+        Write("with-bg", """
+            {
+              "base": "dark",
+              "colors": { "background": "#181B28" },
+              "backgroundImage": { "path": "wall.png", "opacity": 0.4, "stretch": "uniform" }
+            }
+            """);
+        Write("tweak-opacity", """
+            {
+              "base": "with-bg",
+              "backgroundImage": { "opacity": 0.2 }
+            }
+            """);
+        Write("clear-bg-null", """
+            {
+              "base": "with-bg",
+              "colors": { "background": null },
+              "backgroundImage": null
+            }
+            """);
+        Write("clear-bg-path", """
+            {
+              "base": "with-bg",
+              "backgroundImage": { "path": null }
+            }
+            """);
+
+        var tweaked = _catalog.Load("tweak-opacity")!;
+        Assert.Equal(Path.Combine(_root, "with-bg", "wall.png"), tweaked.BackgroundImagePath);
+        Assert.Equal(0.2, tweaked.BackgroundImageOpacity);
+        Assert.Equal(SkinImageStretch.Uniform, tweaked.BackgroundImageStretch);
+
+        var clearedNull = _catalog.Load("clear-bg-null")!;
+        Assert.Null(clearedNull.Colors.Background);
+        Assert.Null(clearedNull.BackgroundImagePath);
+
+        var clearedPath = _catalog.Load("clear-bg-path")!;
+        Assert.Null(clearedPath.BackgroundImagePath);
+    }
+
+    [Fact]
+    public void 同梱プリセットを_base_にして別IDや同IDでカスタマイズできる()
+    {
+        var bundled = Path.Combine(_root, "bundled");
+        var user = Path.Combine(_root, "user");
+        Directory.CreateDirectory(Path.Combine(bundled, "amber-coast"));
+        File.WriteAllText(Path.Combine(bundled, "amber-coast", SkinCatalog.FileName), """
+            {
+              "name": "夕暮れの海岸",
+              "base": "dark",
+              "colors": { "background": "#231A2D", "text": "#FFF6EE", "link": "#FFB98A" },
+              "backgroundImage": { "path": "amber-coast.png", "opacity": 0.48 }
+            }
+            """);
+
+        // 別 ID でプリセットを継承
+        Directory.CreateDirectory(Path.Combine(user, "my-amber"));
+        File.WriteAllText(Path.Combine(user, "my-amber", SkinCatalog.FileName), """
+            {
+              "name": "カスタム夕暮れ",
+              "base": "amber-coast",
+              "notification": { "width": 480 }
+            }
+            """);
+
+        // 同じ ID でプリセットを上書きしつつ base にプリセット自身を指定
+        Directory.CreateDirectory(Path.Combine(user, "amber-coast"));
+        File.WriteAllText(Path.Combine(user, "amber-coast", SkinCatalog.FileName), """
+            {
+              "name": "夕暮れの海岸（広め）",
+              "base": "amber-coast",
+              "window": { "width": 800 }
+            }
+            """);
+
+        var catalog = new SkinCatalog(user, bundled);
+
+        var myAmber = catalog.Load("my-amber")!;
+        Assert.Equal("カスタム夕暮れ", myAmber.Name);
+        Assert.Equal(SkinBase.Dark, myAmber.Base);
+        Assert.Equal("#231A2D", myAmber.Colors.Background);
+        Assert.Equal(Path.Combine(bundled, "amber-coast", "amber-coast.png"), myAmber.BackgroundImagePath);
+        Assert.Equal(480, myAmber.Notification.Width);
+
+        var overridden = catalog.Load("amber-coast")!;
+        Assert.Equal("夕暮れの海岸（広め）", overridden.Name);
+        Assert.Equal(SkinBase.Dark, overridden.Base);
+        Assert.Equal("#231A2D", overridden.Colors.Background);
+        Assert.Equal(800, overridden.Width);
+        Assert.Equal(Path.Combine(bundled, "amber-coast", "amber-coast.png"), overridden.BackgroundImagePath);
+    }
+
+    [Fact]
+    public void base_の循環参照や存在しないスキンや不正なIDは例外になる()
+    {
+        Write("self", """{ "base": "self" }""");
+        Write("a", """{ "base": "b" }""");
+        Write("b", """{ "base": "a" }""");
+        Write("missing-base", """{ "base": "no-such-skin" }""");
+        Write("bad-path", """{ "base": "../outside" }""");
+
+        var selfEx = Assert.Throws<InvalidDataException>(() => _catalog.Load("self"));
+        Assert.Contains("循環", selfEx.Message);
+
+        var cycleEx = Assert.Throws<InvalidDataException>(() => _catalog.Load("a"));
+        Assert.Contains("循環", cycleEx.Message);
+
+        Assert.Throws<FileNotFoundException>(() => _catalog.Load("missing-base"));
+        Assert.Throws<InvalidDataException>(() => _catalog.Load("bad-path"));
     }
 }
