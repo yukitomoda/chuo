@@ -7,20 +7,32 @@ using Avalonia.Styling;
 using Avalonia.Threading;
 using Chuo.Abstractions;
 using Chuo.Core.Platform;
+using Chuo.Core.Skins;
 using Microsoft.Extensions.Logging;
 
 namespace Chuo.App;
 
 /// <summary>
 /// プラグインからの通知を、フォーカスを奪わない最前面のウィンドウで画面の右下に並べて出す（設計 8 章）。
-/// ユーザーが閉じるか操作を選ぶまで残る。
+/// ユーザーが閉じるか操作を選ぶまで残る。現在のスキンを反映し、スキンが変われば表示中の通知にも即座に適用する。
 /// </summary>
-public sealed class NotificationService(ISystemSound sound, ILogger<NotificationService> logger) : INotifier
+public sealed class NotificationService : INotifier, IDisposable
 {
     private const double MarginDip = 16;
     private const double GapDip = 10;
 
+    private readonly ISystemSound _sound;
+    private readonly SkinService _skins;
+    private readonly ILogger<NotificationService> _logger;
     private readonly List<NotificationWindow> _open = [];
+
+    public NotificationService(ISystemSound sound, SkinService skins, ILogger<NotificationService> logger)
+    {
+        _sound = sound;
+        _skins = skins;
+        _logger = logger;
+        _skins.Changed += OnSkinChanged;
+    }
 
     public void Show(Notification notification) =>
         Dispatcher.UIThread.Post(() => ShowOnUiThread(notification));
@@ -34,9 +46,21 @@ public sealed class NotificationService(ISystemSound sound, ILogger<Notification
         }
     }
 
+    public void Dispose() => _skins.Changed -= OnSkinChanged;
+
+    private void OnSkinChanged()
+    {
+        var skin = _skins.Current;
+        foreach (var window in _open)
+        {
+            window.ApplySkin(skin);
+        }
+        Reposition();
+    }
+
     private void ShowOnUiThread(Notification notification)
     {
-        var window = new NotificationWindow(notification, logger);
+        var window = new NotificationWindow(notification, _skins.Current, _logger);
         _open.Add(window);
         window.PropertyChanged += (_, e) =>
         {
@@ -57,11 +81,11 @@ public sealed class NotificationService(ISystemSound sound, ILogger<Notification
         {
             try
             {
-                sound.PlayNotification();
+                _sound.PlayNotification();
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "通知音を鳴らせなかった");
+                _logger.LogWarning(ex, "通知音を鳴らせなかった");
             }
         }
     }
@@ -105,11 +129,23 @@ internal sealed class NotificationWindow : Window
     private const string TextKey = "ChuoNotifyText";
     private const string SubtextKey = "ChuoNotifySubtext";
     private const string ErrorKey = "ChuoNotifyError";
+    private const string TitleFontSizeKey = "ChuoNotifyTitleFontSize";
+    private const string MessageFontSizeKey = "ChuoNotifyMessageFontSize";
+    private const string InputFontSizeKey = "ChuoNotifyInputFontSize";
+    private const string FeedbackFontSizeKey = "ChuoNotifyFeedbackFontSize";
+    private const string ButtonFontSizeKey = "ChuoNotifyButtonFontSize";
 
-    public NotificationWindow(Notification notification, ILogger logger)
+    private static readonly string[] InputBackgroundKeys = ["TextControlBackground", "TextControlBackgroundPointerOver", "TextControlBackgroundFocused"];
+    private static readonly string[] InputBorderKeys = ["TextControlBorderBrush", "TextControlBorderBrushPointerOver", "TextControlBorderBrushFocused"];
+    private static readonly string[] InputForegroundKeys = ["TextControlForeground", "TextControlForegroundPointerOver", "TextControlForegroundFocused"];
+    private static readonly string[] InputPlaceholderKeys = ["TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver", "TextControlPlaceholderForegroundFocused"];
+
+    private readonly ILogger _logger;
+
+    public NotificationWindow(Notification notification, Skin? skin, ILogger logger)
     {
+        _logger = logger;
         Title = notification.Title;
-        Width = 360;
         SizeToContent = SizeToContent.Height;
         CanResize = false;
         ShowInTaskbar = false;
@@ -118,33 +154,16 @@ internal sealed class NotificationWindow : Window
         WindowDecorations = WindowDecorations.None;
         WindowStartupLocation = WindowStartupLocation.Manual;
 
-        Resources.ThemeDictionaries[ThemeVariant.Light] = new ResourceDictionary
-        {
-            [BackgroundKey] = new SolidColorBrush(Color.Parse("#FFFFFF")),
-            [BorderKey] = new SolidColorBrush(Color.Parse("#C8C8C8")),
-            [AccentKey] = new SolidColorBrush(Color.Parse("#0067C0")),
-            [TextKey] = new SolidColorBrush(Color.Parse("#E4000000")),
-            [SubtextKey] = new SolidColorBrush(Color.Parse("#9E000000")),
-            [ErrorKey] = new SolidColorBrush(Color.Parse("#C42B1C")),
-        };
-        Resources.ThemeDictionaries[ThemeVariant.Dark] = new ResourceDictionary
-        {
-            [BackgroundKey] = new SolidColorBrush(Color.Parse("#2B2B2B")),
-            [BorderKey] = new SolidColorBrush(Color.Parse("#4A4A4A")),
-            [AccentKey] = new SolidColorBrush(Color.Parse("#60CDFF")),
-            [TextKey] = new SolidColorBrush(Color.Parse("#FFFFFFFF")),
-            [SubtextKey] = new SolidColorBrush(Color.Parse("#B3FFFFFF")),
-            [ErrorKey] = new SolidColorBrush(Color.Parse("#FF99A4")),
-        };
+        ApplySkin(skin);
 
         var body = new StackPanel { Margin = new Thickness(14, 12), Spacing = 6 };
         var title = new TextBlock
         {
             Text = notification.Title,
-            FontSize = 15,
             FontWeight = FontWeight.SemiBold,
             TextWrapping = TextWrapping.Wrap,
         };
+        BindResource(title, TextBlock.FontSizeProperty, TitleFontSizeKey);
         BindResource(title, TextBlock.ForegroundProperty, TextKey);
         body.Children.Add(title);
 
@@ -153,9 +172,9 @@ internal sealed class NotificationWindow : Window
             var message = new TextBlock
             {
                 Text = notification.Message,
-                FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
             };
+            BindResource(message, TextBlock.FontSizeProperty, MessageFontSizeKey);
             BindResource(message, TextBlock.ForegroundProperty, SubtextKey);
             body.Children.Add(message);
         }
@@ -177,6 +196,7 @@ internal sealed class NotificationWindow : Window
             foreach (var action in notification.Actions)
             {
                 var button = new Button { Content = action.Label };
+                BindResource(button, Button.FontSizeProperty, ButtonFontSizeKey);
                 button.Click += (_, _) =>
                 {
                     try
@@ -193,6 +213,7 @@ internal sealed class NotificationWindow : Window
             }
         }
         var close = new Button { Content = "閉じる", Classes = { "accent" } };
+        BindResource(close, Button.FontSizeProperty, ButtonFontSizeKey);
         close.Click += (_, _) => Close();
         buttons.Children.Add(close);
         body.Children.Add(buttons);
@@ -208,21 +229,103 @@ internal sealed class NotificationWindow : Window
         Content = frame;
     }
 
+    /// <summary>スキンを通知ウィンドウに反映する。null なら OS のライト／ダークに従う。UI スレッドで呼ぶ。</summary>
+    internal void ApplySkin(Skin? skin)
+    {
+        Resources.ThemeDictionaries[ThemeVariant.Light] = CreateResources(skin ?? SkinCatalog.BuiltIn(SkinBase.Light));
+        Resources.ThemeDictionaries[ThemeVariant.Dark] = CreateResources(skin ?? SkinCatalog.BuiltIn(SkinBase.Dark));
+
+        var current = skin ?? SkinCatalog.BuiltIn(SkinBase.Light);
+        Width = current.Notification.Width;
+        if (current.FontFamily is { Length: > 0 } family)
+        {
+            FontFamily = new FontFamily(family);
+        }
+        else
+        {
+            ClearValue(FontFamilyProperty);
+        }
+    }
+
+    private ResourceDictionary CreateResources(Skin skin)
+    {
+        var dark = skin.Base == SkinBase.Dark;
+        var n = skin.Notification;
+        var resources = new ResourceDictionary
+        {
+            [BackgroundKey] = TryBrush(n.Background, dark ? "#2B2B2B" : "#FFFFFF"),
+            [BorderKey] = TryBrush(n.Border, dark ? "#4A4A4A" : "#C8C8C8"),
+            [AccentKey] = TryBrush(n.Accent, dark ? "#60CDFF" : "#0067C0"),
+            [TextKey] = TryBrush(n.Text, dark ? "#FFFFFFFF" : "#E4000000"),
+            [SubtextKey] = TryBrush(n.Subtext, dark ? "#B3FFFFFF" : "#9E000000"),
+            [ErrorKey] = TryBrush(n.Error, dark ? "#FF99A4" : "#C42B1C"),
+            [TitleFontSizeKey] = n.TitleFontSize,
+            [MessageFontSizeKey] = n.MessageFontSize,
+            [InputFontSizeKey] = n.InputFontSize,
+            [FeedbackFontSizeKey] = Math.Max(9, n.MessageFontSize - 1),
+            [ButtonFontSizeKey] = Math.Max(12, n.InputFontSize),
+        };
+
+        var textBrush = (SolidColorBrush)resources[TextKey]!;
+        var subtextBrush = (SolidColorBrush)resources[SubtextKey]!;
+        foreach (var key in InputForegroundKeys)
+        {
+            resources[key] = textBrush;
+        }
+        foreach (var key in InputPlaceholderKeys)
+        {
+            resources[key] = subtextBrush;
+        }
+        if (n.InputBackground is { } inputBackground && TryParseColor(inputBackground, out var bgColor))
+        {
+            var brush = new SolidColorBrush(bgColor);
+            foreach (var key in InputBackgroundKeys)
+            {
+                resources[key] = brush;
+            }
+        }
+        if (n.InputBorder is { } inputBorder && TryParseColor(inputBorder, out var borderColor))
+        {
+            var brush = new SolidColorBrush(borderColor);
+            foreach (var key in InputBorderKeys)
+            {
+                resources[key] = brush;
+            }
+        }
+        return resources;
+    }
+
+    private SolidColorBrush TryBrush(string color, string fallback) =>
+        TryParseColor(color, out var parsed)
+            ? new SolidColorBrush(parsed)
+            : new SolidColorBrush(Color.Parse(fallback));
+
+    private bool TryParseColor(string value, out Color color)
+    {
+        if (Color.TryParse(value, out color))
+        {
+            return true;
+        }
+        _logger.LogWarning("通知スキンの色「{Color}」を解釈できなかった", value);
+        return false;
+    }
+
     private Control BuildInputSection(NotificationInput input, ILogger logger)
     {
         var textBox = new TextBox
         {
             PlaceholderText = input.Placeholder,
-            FontSize = 13,
             MinHeight = 30,
             VerticalContentAlignment = VerticalAlignment.Center,
         };
+        BindResource(textBox, TextBox.FontSizeProperty, InputFontSizeKey);
         var submitButton = new Button
         {
             Content = input.SubmitLabel,
             Margin = new Thickness(6, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Stretch,
         };
+        BindResource(submitButton, Button.FontSizeProperty, ButtonFontSizeKey);
         DockPanel.SetDock(submitButton, Dock.Right);
 
         var row = new DockPanel { LastChildFill = true };
@@ -231,10 +334,10 @@ internal sealed class NotificationWindow : Window
 
         var feedback = new TextBlock
         {
-            FontSize = 11,
             TextWrapping = TextWrapping.Wrap,
             IsVisible = false,
         };
+        BindResource(feedback, TextBlock.FontSizeProperty, FeedbackFontSizeKey);
         var feedbackBinding = BindResource(feedback, TextBlock.ForegroundProperty, SubtextKey);
         var lastIsError = false;
 

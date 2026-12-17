@@ -222,5 +222,83 @@ public sealed class SkinTests : IDisposable
             Assert.True(color.Value.TryGetProperty("description", out _));
             Assert.False(color.Value.TryGetProperty("$ref", out _));
         }
+
+        var notification = props.GetProperty("notification");
+        var notificationProps = notification.GetProperty("properties");
+        Assert.Equal(ExpectedNames(typeof(SkinNotification)), SchemaPropertyNames(notification));
+        Assert.Equal(ExpectedNames(typeof(SkinNotificationFont)), SchemaPropertyNames(notificationProps.GetProperty("font")));
+        Assert.Equal(ExpectedNames(typeof(SkinNotificationColors)), SchemaPropertyNames(notificationProps.GetProperty("colors")));
+        foreach (var color in notificationProps.GetProperty("colors").GetProperty("properties").EnumerateObject())
+        {
+            Assert.True(color.Value.TryGetProperty("type", out _));
+            Assert.True(color.Value.TryGetProperty("description", out _));
+            Assert.False(color.Value.TryGetProperty("$ref", out _));
+        }
+    }
+
+    [Fact]
+    public void 通知スキンは省くと本体の色を引き継ぎ_指定した値で上書きできる()
+    {
+        // 同梱のライト・ダークは従来の通知ウィンドウ既定値
+        var light = _catalog.Load(SkinCatalog.Light)!.Notification;
+        Assert.Equal(360, light.Width);
+        Assert.Equal("#FFFFFF", light.Background);
+        Assert.Equal("#0067C0", light.Accent);
+        Assert.Equal("#9E000000", light.Subtext);
+
+        var dark = _catalog.Load(SkinCatalog.Dark)!.Notification;
+        Assert.Equal("#2B2B2B", dark.Background);
+        Assert.Equal("#60CDFF", dark.Accent);
+        Assert.Equal("#B3FFFFFF", dark.Subtext);
+
+        // notification を省いたスキンは colors から自動継承する
+        Write("inherit", """
+            {
+              "base": "dark",
+              "colors": {
+                "background": "#181B28",
+                "text": "#E6EAF5",
+                "subtext": "#9AA5C4",
+                "link": "#7AA2F7",
+                "separator": "#4D7AA2F7",
+                "error": "#F38BA8",
+                "inputBackground": "#22263A",
+                "inputBorder": "#5B7CFA"
+              }
+            }
+            """);
+        var inherited = _catalog.Load("inherit")!.Notification;
+        Assert.Equal(360, inherited.Width);
+        Assert.Equal(15, inherited.TitleFontSize);
+        Assert.Equal("#181B28", inherited.Background);
+        Assert.Equal("#4D7AA2F7", inherited.Border);
+        Assert.Equal("#7AA2F7", inherited.Accent);
+        Assert.Equal("#E6EAF5", inherited.Text);
+        Assert.Equal("#9AA5C4", inherited.Subtext);
+        Assert.Equal("#F38BA8", inherited.Error);
+        Assert.Equal("#22263A", inherited.InputBackground);
+        Assert.Equal("#5B7CFA", inherited.InputBorder);
+
+        // notification を指定した項目だけ上書きする（幅は 240〜1000 に丸める）
+        Write("override", """
+            {
+              "base": "dark",
+              "colors": { "background": "#181B28", "text": "#E6EAF5" },
+              "notification": {
+                "width": 480,
+                "font": { "titleSize": 20, "messageSize": 14, "inputSize": 15 },
+                "colors": { "accent": "#FF8800", "border": "#FF8800" }
+              }
+            }
+            """);
+        var custom = _catalog.Load("override")!.Notification;
+        Assert.Equal(480, custom.Width);
+        Assert.Equal(20, custom.TitleFontSize);
+        Assert.Equal(14, custom.MessageFontSize);
+        Assert.Equal(15, custom.InputFontSize);
+        Assert.Equal("#181B28", custom.Background);
+        Assert.Equal("#FF8800", custom.Border);
+        Assert.Equal("#FF8800", custom.Accent);
+        Assert.Equal("#E6EAF5", custom.Text);
     }
 }

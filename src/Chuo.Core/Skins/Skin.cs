@@ -44,6 +44,9 @@ public sealed class SkinFile
     public SkinColors? Colors { get; set; }
 
     public SkinImage? BackgroundImage { get; set; }
+
+    /// <summary>通知ウィンドウ（リマインダーなど）の見た目。省いた値はスキンの色や既定を使う。</summary>
+    public SkinNotification? Notification { get; set; }
 }
 
 public sealed class SkinFont
@@ -101,6 +104,42 @@ public sealed class SkinImage
     public SkinImageStretch Stretch { get; set; } = SkinImageStretch.UniformToFill;
 }
 
+/// <summary>通知ウィンドウ（リマインダーなど）の大きさ・文字・色。省いた値はスキンの設定や既定を使う。</summary>
+public sealed class SkinNotification
+{
+    public double? Width { get; set; }
+
+    public SkinNotificationFont? Font { get; set; }
+
+    public SkinNotificationColors? Colors { get; set; }
+}
+
+public sealed class SkinNotificationFont
+{
+    /// <summary>見出しの文字の大きさ。</summary>
+    public double? TitleSize { get; set; }
+
+    /// <summary>本文の文字の大きさ。</summary>
+    public double? MessageSize { get; set; }
+
+    /// <summary>再通知時間の入力欄の文字の大きさ。</summary>
+    public double? InputSize { get; set; }
+}
+
+public sealed class SkinNotificationColors
+{
+    public string? Background { get; set; }
+    public string? Border { get; set; }
+    /// <summary>左端のアクセントバーの色。</summary>
+    public string? Accent { get; set; }
+    public string? Text { get; set; }
+    /// <summary>本文やプレビューの控えめな文字の色。</summary>
+    public string? Subtext { get; set; }
+    public string? Error { get; set; }
+    public string? InputBackground { get; set; }
+    public string? InputBorder { get; set; }
+}
+
 /// <summary>既定と合わせた、実際に使うスキン。</summary>
 /// <param name="Id">設定に書く値（<see cref="SkinCatalog.Light"/>、<see cref="SkinCatalog.Dark"/>、またはフォルダの名前）。</param>
 /// <param name="BackgroundImagePath">背景の画像のフルパス。なければ null。</param>
@@ -116,7 +155,23 @@ public sealed record Skin(
     SkinPalette Colors,
     string? BackgroundImagePath,
     double BackgroundImageOpacity,
-    SkinImageStretch BackgroundImageStretch);
+    SkinImageStretch BackgroundImageStretch,
+    NotificationSkin Notification);
+
+/// <summary>実際に使う通知ウィンドウの見た目。</summary>
+public sealed record NotificationSkin(
+    double Width,
+    double TitleFontSize,
+    double MessageFontSize,
+    double InputFontSize,
+    string Background,
+    string Border,
+    string Accent,
+    string Text,
+    string Subtext,
+    string Error,
+    string? InputBackground,
+    string? InputBorder);
 
 /// <summary>実際に使う色。null は Fluent のテーマの色を使う。文字の色は、省いても土台の色を決めておく。</summary>
 public sealed record SkinPalette(
@@ -164,8 +219,8 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
 
     /// <summary>同梱のスキン。今のランチャーの見た目と同じ値。</summary>
     public static Skin BuiltIn(SkinBase @base) => @base == SkinBase.Dark
-        ? Create(Dark, "ダーク", @base, null, null, null)
-        : Create(Light, "ライト", @base, null, null, null);
+        ? Create(Dark, "ダーク", @base, null, null, null, null)
+        : Create(Light, "ライト", @base, null, null, null, null);
 
     /// <summary>選べるスキン（OS に従う、ライト、ダーク、プリセット、ユーザーが置いたスキンの順）。</summary>
     public IReadOnlyList<(string Id, string Name)> List()
@@ -276,7 +331,7 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
         var image = file.BackgroundImage?.Path is { Length: > 0 } path
             ? Path.GetFullPath(Path.Combine(folder, path))
             : null;
-        return Create(id, file.Name ?? id, file.Base, file.Font, file.Window, file.Colors) with
+        return Create(id, file.Name ?? id, file.Base, file.Font, file.Window, file.Colors, file.Notification) with
         {
             BackgroundImagePath = image,
             BackgroundImageOpacity = Math.Clamp(file.BackgroundImage?.Opacity ?? 1, 0, 1),
@@ -284,7 +339,9 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
         };
     }
 
-    private static Skin Create(string id, string name, SkinBase @base, SkinFont? font, SkinWindowSize? window, SkinColors? colors)
+    private static Skin Create(
+        string id, string name, SkinBase @base, SkinFont? font, SkinWindowSize? window,
+        SkinColors? colors, SkinNotification? notification)
     {
         var dark = @base == SkinBase.Dark;
         var palette = new SkinPalette(
@@ -301,6 +358,21 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
             Error: colors?.Error ?? "#CD5C5C",
             Link: colors?.Link ?? "#4682B4",
             Separator: colors?.Separator ?? "#4D808080");
+        var nc = notification?.Colors;
+        var nf = notification?.Font;
+        var notificationSkin = new NotificationSkin(
+            Width: Math.Clamp(notification?.Width ?? 360, 240, 1000),
+            TitleFontSize: Positive(nf?.TitleSize, 15),
+            MessageFontSize: Positive(nf?.MessageSize, 12),
+            InputFontSize: Positive(nf?.InputSize, 13),
+            Background: nc?.Background ?? colors?.Background ?? (dark ? "#2B2B2B" : "#FFFFFF"),
+            Border: nc?.Border ?? colors?.Separator ?? (dark ? "#4A4A4A" : "#C8C8C8"),
+            Accent: nc?.Accent ?? colors?.Link ?? colors?.InputBorder ?? (dark ? "#60CDFF" : "#0067C0"),
+            Text: nc?.Text ?? palette.Text,
+            Subtext: nc?.Subtext ?? colors?.Subtext ?? colors?.Text ?? (dark ? "#B3FFFFFF" : "#9E000000"),
+            Error: nc?.Error ?? colors?.Error ?? (dark ? "#FF99A4" : "#C42B1C"),
+            InputBackground: nc?.InputBackground ?? colors?.InputBackground,
+            InputBorder: nc?.InputBorder ?? colors?.InputBorder);
         return new Skin(
             id, name, @base,
             FontFamily: font?.Family,
@@ -311,7 +383,8 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
             Colors: palette,
             BackgroundImagePath: null,
             BackgroundImageOpacity: 1,
-            BackgroundImageStretch: SkinImageStretch.UniformToFill);
+            BackgroundImageStretch: SkinImageStretch.UniformToFill,
+            Notification: notificationSkin);
     }
 
     private static double Positive(double? value, double fallback) => value is > 0 ? value.Value : fallback;
@@ -359,7 +432,22 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
             "separator": "#4D808080"
           },
           // 画像はこのフォルダからの相対パス。文字が読めるよう、opacity で薄くする
-          "backgroundImage": { "path": null, "opacity": 0.3, "stretch": "uniformToFill" }
+          "backgroundImage": { "path": null, "opacity": 0.3, "stretch": "uniformToFill" },
+          // 通知ウィンドウ（リマインダーなど）の見た目。省いた項目は上の colors や既定を使う
+          "notification": {
+            "width": 360,
+            "font": { "titleSize": 15, "messageSize": 12, "inputSize": 13 },
+            "colors": {
+              "background": "#1E1E2E",
+              "border": "#4D808080",
+              "accent": "#89B4FA",
+              "text": "#CDD6F4",
+              "subtext": "#A6ADC8",
+              "error": "#F38BA8",
+              "inputBackground": "#313244",
+              "inputBorder": "#89B4FA"
+            }
+          }
         }
         """;
 
@@ -526,6 +614,92 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
                   ],
                   "default": "uniformToFill",
                   "description": "画像の広げ方。"
+                }
+              }
+            },
+            "notification": {
+              "type": ["object", "null"],
+              "description": "通知ウィンドウ（リマインダーなど）の大きさ・文字・色。省いた項目はスキンの設定や既定を使う。",
+              "additionalProperties": false,
+              "properties": {
+                "width": {
+                  "type": ["number", "null"],
+                  "minimum": 240,
+                  "maximum": 1000,
+                  "default": 360,
+                  "description": "通知ウィンドウの幅（240〜1000）。"
+                },
+                "font": {
+                  "type": ["object", "null"],
+                  "description": "通知ウィンドウの文字の大きさ。",
+                  "additionalProperties": false,
+                  "properties": {
+                    "titleSize": {
+                      "type": ["number", "null"],
+                      "exclusiveMinimum": 0,
+                      "default": 15,
+                      "description": "通知の見出しの文字の大きさ。"
+                    },
+                    "messageSize": {
+                      "type": ["number", "null"],
+                      "exclusiveMinimum": 0,
+                      "default": 12,
+                      "description": "通知の本文の文字の大きさ。"
+                    },
+                    "inputSize": {
+                      "type": ["number", "null"],
+                      "exclusiveMinimum": 0,
+                      "default": 13,
+                      "description": "再通知時間の入力欄の文字の大きさ。"
+                    }
+                  }
+                },
+                "colors": {
+                  "type": ["object", "null"],
+                  "description": "通知ウィンドウの各部の色（#RRGGBB または #AARRGGBB）。省いた項目はスキンの colors や既定を使う。",
+                  "additionalProperties": false,
+                  "properties": {
+                    "background": {
+                      "type": ["string", "null"],
+                      "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                      "description": "通知ウィンドウの背景の色（#RRGGBB または #AARRGGBB）。省くとスキンの colors.background または既定。"
+                    },
+                    "border": {
+                      "type": ["string", "null"],
+                      "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                      "description": "通知ウィンドウの枠線の色（#RRGGBB または #AARRGGBB）。省くとスキンの colors.separator または既定。"
+                    },
+                    "accent": {
+                      "type": ["string", "null"],
+                      "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                      "description": "左端アクセントバーの色（#RRGGBB または #AARRGGBB）。省くとスキンの colors.link・inputBorder または既定。"
+                    },
+                    "text": {
+                      "type": ["string", "null"],
+                      "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                      "description": "見出しなどの文字の色（#RRGGBB または #AARRGGBB）。省くとスキンの colors.text。"
+                    },
+                    "subtext": {
+                      "type": ["string", "null"],
+                      "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                      "description": "本文やプレビューの控えめな文字の色（#RRGGBB または #AARRGGBB）。省くとスキンの colors.subtext または既定。"
+                    },
+                    "error": {
+                      "type": ["string", "null"],
+                      "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                      "description": "エラー表示の文字の色（#RRGGBB または #AARRGGBB）。省くとスキンの colors.error または既定。"
+                    },
+                    "inputBackground": {
+                      "type": ["string", "null"],
+                      "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                      "description": "入力欄の背景の色（#RRGGBB または #AARRGGBB）。省くとスキンの colors.inputBackground または Fluent のテーマの色。"
+                    },
+                    "inputBorder": {
+                      "type": ["string", "null"],
+                      "pattern": "^#([0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
+                      "description": "入力欄の枠の色（#RRGGBB または #AARRGGBB）。省くとスキンの colors.inputBorder または Fluent のテーマの色。"
+                    }
+                  }
                 }
               }
             }
