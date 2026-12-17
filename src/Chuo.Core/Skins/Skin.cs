@@ -199,6 +199,8 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
 {
     /// <summary>OS のライト／ダークに従う（設定の既定）。</summary>
     public const string FollowSystem = "";
+    /// <summary>すべてのスキン（<see cref="Light"/>・<see cref="Dark"/> を含む）の共通の土台。</summary>
+    public const string Base = "base";
     public const string Light = "light";
     public const string Dark = "dark";
 
@@ -227,7 +229,10 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
     /// <summary>本体に同梱するプリセットスキンのフォルダ。なければ null。</summary>
     public string? BundledDirectory { get; } = bundledDirectory;
 
-    /// <summary>同梱のスキン。今のランチャーの見た目と同じ値。</summary>
+    /// <summary>すべてのスキンの共通の土台（<c>base</c>）の組み込み値。</summary>
+    public static Skin BuiltInBase() => Create(Base, "ベース", SkinBase.Light, null, null, null, null, []);
+
+    /// <summary>同梱のスキン（<c>base</c> を土台にしたライト／ダーク）。今のランチャーの見た目と同じ値。</summary>
     public static Skin BuiltIn(SkinBase @base) => @base == SkinBase.Dark
         ? Create(Dark, "ダーク", @base, null, null, null, null, [])
         : Create(Light, "ライト", @base, null, null, null, null, []);
@@ -236,7 +241,7 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
     public IReadOnlyList<(string Id, string Name)> List()
     {
         List<(string Id, string Name)> skins = [(FollowSystem, "OS に従う"), (Light, "ライト"), (Dark, "ダーク")];
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { FollowSystem, Light, Dark };
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { FollowSystem, Base, Light, Dark };
 
         void AddFrom(string? root, bool overrideExisting)
         {
@@ -247,7 +252,10 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
             foreach (var folder in System.IO.Directory.EnumerateDirectories(root).Order(StringComparer.OrdinalIgnoreCase))
             {
                 var id = Path.GetFileName(folder);
-                if (id is Light or Dark || ResolveFilePath(folder) is null)
+                if (id.Equals(Base, StringComparison.OrdinalIgnoreCase)
+                    || id.Equals(Light, StringComparison.OrdinalIgnoreCase)
+                    || id.Equals(Dark, StringComparison.OrdinalIgnoreCase)
+                    || ResolveFilePath(folder) is null)
                 {
                     continue;
                 }
@@ -283,22 +291,25 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
 
     /// <summary>
     /// スキンを読む。<see cref="FollowSystem"/> なら null（OS に従う）。読めないスキンは例外を投げる。
+    /// <see cref="Light"/> と <see cref="Dark"/> は共通の土台 <see cref="Base"/> を継承し、
+    /// <c>skins/base/skin.jsonc</c> や <c>skins/light/skin.jsonc</c>・<c>skins/dark/skin.jsonc</c> があれば上書きとして読み込む。
     /// </summary>
-    public Skin? Load(string id) => id switch
-    {
-        FollowSystem => null,
-        Light => BuiltIn(SkinBase.Light),
-        Dark => BuiltIn(SkinBase.Dark),
-        _ => LoadFromDirectory(id),
-    };
+    public Skin? Load(string id) => id == FollowSystem ? null : LoadChain(id);
 
-    private Skin LoadFromDirectory(string id)
+    private Skin LoadChain(string id)
     {
         var visitedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var chainIds = new List<string>();
         var layers = new List<(string Folder, JsonObject Json)>();
+        var watchedDirs = new List<string>();
         var currentId = id;
-        SkinBase rootBase;
+        SkinBase? rootBase = null;
+        string? ownName = null;
+
+        var defaultName = id.Equals(Base, StringComparison.OrdinalIgnoreCase) ? "ベース"
+            : id.Equals(Light, StringComparison.OrdinalIgnoreCase) ? "ライト"
+            : id.Equals(Dark, StringComparison.OrdinalIgnoreCase) ? "ダーク"
+            : id;
 
         while (true)
         {
@@ -307,58 +318,131 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
                 throw new InvalidDataException($"スキンの ID が不正です: '{currentId}'");
             }
 
-            var (folder, filePath) = ResolveSkinFile(currentId, visitedPaths);
-            if (filePath is null)
+            // すべてのスキンの共通の土台（base）
+            if (currentId.Equals(Base, StringComparison.OrdinalIgnoreCase))
             {
-                if (HasAnySkinFile(currentId))
+                watchedDirs.Add(Path.Combine(Directory, Base));
+                var (folder, filePath) = ResolveSkinFile(Base, visitedPaths);
+                if (filePath is not null)
                 {
-                    chainIds.Add(currentId);
+                    visitedPaths.Add(filePath);
+                    var json = ReadJsonObject(filePath);
+                    var rawBase = ReadBaseId(json);
+                    if (!string.IsNullOrWhiteSpace(rawBase) && !rawBase.Equals(Base, StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidDataException($"base スキンに別の base（'{rawBase}'）は指定できません");
+                    }
+                    NormalizeBackgroundImagePath(json, folder);
+                    layers.Add((folder, json));
+                    if (layers.Count == 1)
+                    {
+                        ownName = ReadStringProperty(json, "name");
+                    }
+                    watchedDirs.Add(folder);
+                }
+                break;
+            }
+
+            // 組み込みテーマ（light / dark）。どちらも共通の base を継承し、skins/light や skins/dark があれば上書きとして取り込む
+            if (currentId.Equals(Light, StringComparison.OrdinalIgnoreCase)
+                || currentId.Equals(Dark, StringComparison.OrdinalIgnoreCase))
+            {
+                var isDark = currentId.Equals(Dark, StringComparison.OrdinalIgnoreCase);
+                var canonicalId = isDark ? Dark : Light;
+                rootBase ??= isDark ? SkinBase.Dark : SkinBase.Light;
+                watchedDirs.Add(Path.Combine(Directory, canonicalId));
+
+                if (chainIds.Contains(canonicalId, StringComparer.OrdinalIgnoreCase))
+                {
+                    chainIds.Add(canonicalId);
                     throw new InvalidDataException($"スキンの base が循環しています: {string.Join(" -> ", chainIds)}");
                 }
-                var message = layers.Count == 0
-                    ? $"スキン '{currentId}' が見つかりません"
-                    : $"ベースに指定されたスキン '{currentId}' が見つかりません";
-                throw new FileNotFoundException(message, Path.Combine(folder, FileName));
+
+                var (folder, filePath) = ResolveSkinFile(canonicalId, visitedPaths);
+                if (filePath is not null)
+                {
+                    visitedPaths.Add(filePath);
+                    chainIds.Add(canonicalId);
+                    var json = ReadJsonObject(filePath);
+                    NormalizeBackgroundImagePath(json, folder);
+                    layers.Add((folder, json));
+                    if (layers.Count == 1)
+                    {
+                        ownName = ReadStringProperty(json, "name");
+                    }
+                    watchedDirs.Add(folder);
+
+                    var rawBase = ReadBaseId(json);
+                    if (string.IsNullOrWhiteSpace(rawBase)
+                        || rawBase.Equals(Base, StringComparison.OrdinalIgnoreCase)
+                        || rawBase.Equals(canonicalId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        currentId = Base;
+                    }
+                    else
+                    {
+                        currentId = rawBase.Trim();
+                    }
+                    continue;
+                }
+
+                currentId = Base;
+                continue;
             }
 
-            visitedPaths.Add(filePath);
-            chainIds.Add(currentId);
-
-            var json = ReadJsonObject(filePath);
-            NormalizeBackgroundImagePath(json, folder);
-            layers.Add((folder, json));
-
-            var rawBase = ReadBaseId(json);
-            if (string.IsNullOrWhiteSpace(rawBase) || rawBase.Equals(Light, StringComparison.OrdinalIgnoreCase))
+            // 通常のスキン（同梱プリセットまたはユーザースキン）
             {
-                rootBase = SkinBase.Light;
-                break;
-            }
-            if (rawBase.Equals(Dark, StringComparison.OrdinalIgnoreCase))
-            {
-                rootBase = SkinBase.Dark;
-                break;
-            }
+                var (folder, filePath) = ResolveSkinFile(currentId, visitedPaths);
+                if (filePath is null)
+                {
+                    if (HasAnySkinFile(currentId))
+                    {
+                        chainIds.Add(currentId);
+                        throw new InvalidDataException($"スキンの base が循環しています: {string.Join(" -> ", chainIds)}");
+                    }
+                    var message = layers.Count == 0
+                        ? $"スキン '{currentId}' が見つかりません"
+                        : $"ベースに指定されたスキン '{currentId}' が見つかりません";
+                    throw new FileNotFoundException(message, Path.Combine(folder, FileName));
+                }
 
-            currentId = rawBase.Trim();
+                visitedPaths.Add(filePath);
+                chainIds.Add(currentId);
+
+                var json = ReadJsonObject(filePath);
+                NormalizeBackgroundImagePath(json, folder);
+                layers.Add((folder, json));
+                if (layers.Count == 1)
+                {
+                    ownName = ReadStringProperty(json, "name");
+                }
+                watchedDirs.Add(folder);
+
+                var rawBase = ReadBaseId(json);
+                currentId = string.IsNullOrWhiteSpace(rawBase) ? Light : rawBase.Trim();
+            }
         }
 
-        // 継承元の最も古いレイヤーから順にマージし、要求されたスキン（layers[0]）を最優先にする
+        // 継承元の最も古いレイヤー（base 側）から順にマージし、要求されたスキン（layers[0]）を最優先にする
         var merged = new JsonObject();
         for (var i = layers.Count - 1; i >= 0; i--)
         {
             MergeObjects(merged, layers[i].Json);
         }
 
-        // name は継承せず、要求されたスキン自身の name（省けばフォルダ名）を使う
-        var ownName = ReadStringProperty(layers[0].Json, "name");
+        // name は継承せず、要求されたスキン自身の name（省けば既定名／フォルダ名）を使う
         RemovePropertyIgnoreCase(merged, "name");
         RemovePropertyIgnoreCase(merged, "base");
 
-        var file = merged.Deserialize<SkinFile>(JsonOptions)
-            ?? throw new JsonException($"{id} のスキン定義が空");
-        var sourceDirectories = layers.Select(l => l.Folder).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        return FromFile(id, ownName ?? id, rootBase, file, sourceDirectories);
+        var file = layers.Count == 0
+            ? new SkinFile()
+            : merged.Deserialize<SkinFile>(JsonOptions) ?? throw new JsonException($"{id} のスキン定義が空");
+        var sourceDirectories = watchedDirs.Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var canonicalTopId = id.Equals(Base, StringComparison.OrdinalIgnoreCase) ? Base
+            : id.Equals(Light, StringComparison.OrdinalIgnoreCase) ? Light
+            : id.Equals(Dark, StringComparison.OrdinalIgnoreCase) ? Dark
+            : id;
+        return FromFile(canonicalTopId, ownName ?? defaultName, rootBase ?? SkinBase.Light, file, sourceDirectories);
     }
 
     private static bool IsValidSkinId(string id) =>
@@ -586,7 +670,8 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
           "$schema": "../skin.schema.json",
           // 設定画面に出す名前
           "name": "見本",
-          // light・dark・同梱プリセット（midnight など）、または別のスキン名を指定して引き継げる
+          // base・light・dark・同梱プリセット（midnight など）、または別のスキン名を指定して引き継げる
+          // （skins/base/skin.jsonc を置くと、light・dark を含むすべてのスキンの共通既定を上書きできる）
           "base": "dark",
           "font": { "family": null, "inputSize": 22, "titleSize": 15, "subtitleSize": 11 },
           "window": { "width": 680 },
@@ -644,13 +729,14 @@ public sealed class SkinCatalog(string directory, string? bundledDirectory = nul
             "base": {
               "type": ["string", "null"],
               "default": "light",
-              "description": "土台にするスキンの ID。light / dark、同梱プリセット（midnight、paper、morning-valley、amber-coast、moonlit-lake）、または skins フォルダ内の別スキン名を指定できる。省くと light。",
+              "description": "土台にするスキンの ID。base（全スキン共通の土台）、light / dark（base を継承）、同梱プリセット（midnight、paper、morning-valley、amber-coast、moonlit-lake）、または skins フォルダ内の別スキン名を指定できる。省くと light。",
               "anyOf": [
                 {
-                  "enum": ["light", "dark", "midnight", "paper", "morning-valley", "amber-coast", "moonlit-lake"],
+                  "enum": ["base", "light", "dark", "midnight", "paper", "morning-valley", "amber-coast", "moonlit-lake"],
                   "enumDescriptions": [
-                    "ライトテーマを土台にする",
-                    "ダークテーマを土台にする",
+                    "すべてのスキンの共通の土台（base）",
+                    "ライトテーマを土台にする（base を継承）",
+                    "ダークテーマを土台にする（base を継承）",
                     "プリセット「ミッドナイト」を土台にする",
                     "プリセット「ウォームペーパー」を土台にする",
                     "プリセット「朝の渓谷」を土台にする",

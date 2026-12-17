@@ -50,17 +50,16 @@ public sealed class NotificationService : INotifier, IDisposable
 
     private void OnSkinChanged()
     {
-        var skin = _skins.Current;
         foreach (var window in _open)
         {
-            window.ApplySkin(skin);
+            window.ApplySkin(_skins.Current, _skins.LightFallback, _skins.DarkFallback);
         }
         Reposition();
     }
 
     private void ShowOnUiThread(Notification notification)
     {
-        var window = new NotificationWindow(notification, _skins.Current, _logger);
+        var window = new NotificationWindow(notification, _skins.Current, _skins.LightFallback, _skins.DarkFallback, _logger);
         _open.Add(window);
         window.PropertyChanged += (_, e) =>
         {
@@ -141,8 +140,11 @@ internal sealed class NotificationWindow : Window
     private static readonly string[] InputPlaceholderKeys = ["TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver", "TextControlPlaceholderForegroundFocused"];
 
     private readonly ILogger _logger;
+    private Skin? _skin;
+    private Skin _lightFallback = SkinCatalog.BuiltIn(SkinBase.Light);
+    private Skin _darkFallback = SkinCatalog.BuiltIn(SkinBase.Dark);
 
-    public NotificationWindow(Notification notification, Skin? skin, ILogger logger)
+    public NotificationWindow(Notification notification, Skin? skin, Skin lightFallback, Skin darkFallback, ILogger logger)
     {
         _logger = logger;
         Title = notification.Title;
@@ -154,7 +156,14 @@ internal sealed class NotificationWindow : Window
         WindowDecorations = WindowDecorations.None;
         WindowStartupLocation = WindowStartupLocation.Manual;
 
-        ApplySkin(skin);
+        ApplySkin(skin, lightFallback, darkFallback);
+        ActualThemeVariantChanged += (_, _) =>
+        {
+            if (_skin is null)
+            {
+                ApplySkin(null, _lightFallback, _darkFallback);
+            }
+        };
 
         var body = new StackPanel { Margin = new Thickness(14, 12), Spacing = 6 };
         var title = new TextBlock
@@ -230,12 +239,18 @@ internal sealed class NotificationWindow : Window
     }
 
     /// <summary>スキンを通知ウィンドウに反映する。null なら OS のライト／ダークに従う。UI スレッドで呼ぶ。</summary>
-    internal void ApplySkin(Skin? skin)
+    internal void ApplySkin(Skin? skin, Skin lightFallback, Skin darkFallback)
     {
-        Resources.ThemeDictionaries[ThemeVariant.Light] = CreateResources(skin ?? SkinCatalog.BuiltIn(SkinBase.Light));
-        Resources.ThemeDictionaries[ThemeVariant.Dark] = CreateResources(skin ?? SkinCatalog.BuiltIn(SkinBase.Dark));
+        _skin = skin;
+        _lightFallback = lightFallback;
+        _darkFallback = darkFallback;
 
-        var current = skin ?? SkinCatalog.BuiltIn(SkinBase.Light);
+        var light = skin ?? lightFallback;
+        var dark = skin ?? darkFallback;
+        Resources.ThemeDictionaries[ThemeVariant.Light] = CreateResources(light);
+        Resources.ThemeDictionaries[ThemeVariant.Dark] = CreateResources(dark);
+
+        var current = skin ?? (ActualThemeVariant == ThemeVariant.Dark ? dark : light);
         Width = current.Notification.Width;
         if (current.FontFamily is { Length: > 0 } family)
         {

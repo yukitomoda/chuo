@@ -210,6 +210,7 @@ public sealed class SkinTests : IDisposable
         Assert.Equal(ExpectedNames(typeof(SkinImage)), SchemaPropertyNames(props.GetProperty("backgroundImage")));
         var baseAnyOf = props.GetProperty("base").GetProperty("anyOf").EnumerateArray().ToList();
         var baseEnum = SchemaEnumValues(baseAnyOf[0]);
+        Assert.Contains(SkinCatalog.Base, baseEnum);
         foreach (var builtIn in Enum.GetNames<SkinBase>().Select(JsonNamingPolicy.CamelCase.ConvertName))
         {
             Assert.Contains(builtIn, baseEnum);
@@ -355,11 +356,103 @@ public sealed class SkinTests : IDisposable
         Assert.Equal("#220033", skin.Notification.Background);
         Assert.Equal("#7AA2F7", skin.Notification.Accent);
         Assert.Equal("#FF8800", skin.Notification.Border);
-        // 監視対象フォルダに親・中間・子がすべて含まれる
-        Assert.Equal(3, skin.SourceDirectories.Count);
+        // 監視対象フォルダに親・中間・子に加えて dark と base も含まれる
         Assert.Contains(Path.Combine(_root, "parent"), skin.SourceDirectories);
         Assert.Contains(Path.Combine(_root, "middle"), skin.SourceDirectories);
         Assert.Contains(Path.Combine(_root, "child"), skin.SourceDirectories);
+        Assert.Contains(Path.Combine(_root, SkinCatalog.Dark), skin.SourceDirectories);
+        Assert.Contains(Path.Combine(_root, SkinCatalog.Base), skin.SourceDirectories);
+    }
+
+    [Fact]
+    public void 共通の土台_base_は_light_や_dark_やすべてのスキンに引き継がれる()
+    {
+        // skins/base/skin.jsonc を置くと light・dark・別スキンすべてに共通の既定として効く
+        Write("base", """
+            {
+              "font": { "family": "BIZ UDGothic", "titleSize": 17 },
+              "window": { "width": 740 },
+              "colors": { "error": "#FF2244" },
+              "notification": { "width": 440 }
+            }
+            """);
+        Write("dark", """
+            {
+              "base": "base",
+              "colors": { "background": "#121212" }
+            }
+            """);
+        Write("custom-dark", """
+            {
+              "name": "カスタムダーク",
+              "base": "dark",
+              "colors": { "selected": "#335577" }
+            }
+            """);
+        Write("from-base", """
+            {
+              "name": "ベース直系",
+              "base": "base",
+              "colors": { "selected": "#AACCFF" }
+            }
+            """);
+
+        // base・light・dark 自体は一覧の重複項目にならない
+        var ids = _catalog.List().Select(s => s.Id).ToList();
+        Assert.DoesNotContain(SkinCatalog.Base, ids);
+        Assert.Equal(1, ids.Count(i => i == SkinCatalog.Light));
+        Assert.Equal(1, ids.Count(i => i == SkinCatalog.Dark));
+
+        var baseSkin = _catalog.Load(SkinCatalog.Base)!;
+        Assert.Equal("BIZ UDGothic", baseSkin.FontFamily);
+        Assert.Equal(740, baseSkin.Width);
+        Assert.Equal(440, baseSkin.Notification.Width);
+
+        // light は base を継承しつつライトテーマの色を使う
+        var light = _catalog.Load(SkinCatalog.Light)!;
+        Assert.Equal(SkinBase.Light, light.Base);
+        Assert.Equal("BIZ UDGothic", light.FontFamily);
+        Assert.Equal(17, light.TitleFontSize);
+        Assert.Equal(740, light.Width);
+        Assert.Equal("#E4000000", light.Colors.Text);
+        Assert.Equal("#FF2244", light.Colors.Error);
+        Assert.Equal(440, light.Notification.Width);
+
+        // dark は base を継承し、さらに skins/dark の上書きも効く
+        var dark = _catalog.Load(SkinCatalog.Dark)!;
+        Assert.Equal(SkinBase.Dark, dark.Base);
+        Assert.Equal("BIZ UDGothic", dark.FontFamily);
+        Assert.Equal(740, dark.Width);
+        Assert.Equal("#121212", dark.Colors.Background);
+        Assert.Equal("#FFFFFFFF", dark.Colors.Text);
+        Assert.Equal("#FF2244", dark.Colors.Error);
+        Assert.Equal(440, dark.Notification.Width);
+
+        // dark を継承したカスタムスキンも base → dark → custom-dark の順で引き継ぐ
+        var customDark = _catalog.Load("custom-dark")!;
+        Assert.Equal(SkinBase.Dark, customDark.Base);
+        Assert.Equal("BIZ UDGothic", customDark.FontFamily);
+        Assert.Equal(740, customDark.Width);
+        Assert.Equal("#121212", customDark.Colors.Background);
+        Assert.Equal("#335577", customDark.Colors.Selected);
+        Assert.Equal("#FF2244", customDark.Colors.Error);
+        Assert.Equal(440, customDark.Notification.Width);
+
+        // base を直接指定しても継承できる
+        var fromBase = _catalog.Load("from-base")!;
+        Assert.Equal(SkinBase.Light, fromBase.Base);
+        Assert.Equal("BIZ UDGothic", fromBase.FontFamily);
+        Assert.Equal(740, fromBase.Width);
+        Assert.Equal("#AACCFF", fromBase.Colors.Selected);
+    }
+
+    [Fact]
+    public void base_スキンに別の_base_を書くとエラーになる()
+    {
+        Write("base", """{ "base": "dark" }""");
+
+        var ex = Assert.Throws<InvalidDataException>(() => _catalog.Load(SkinCatalog.Light));
+        Assert.Contains("base", ex.Message);
     }
 
     [Fact]

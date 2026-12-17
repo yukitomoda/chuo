@@ -30,6 +30,8 @@ public sealed class SkinService : IDisposable
         _settings = settings;
         _logger = logger;
         _id = settings.CurrentValue.Skin;
+        LightFallback = LoadOrBuiltIn(SkinCatalog.Light, SkinBase.Light);
+        DarkFallback = LoadOrBuiltIn(SkinCatalog.Dark, SkinBase.Dark);
         Current = Load(_id);
         UpdateWatchedDirectories(skinChanged: true);
         _reloadTimer = new Timer(_ => Dispatcher.UIThread.Post(Reload));
@@ -47,6 +49,12 @@ public sealed class SkinService : IDisposable
 
     /// <summary>今のスキン。null なら OS のライト／ダークに従う。</summary>
     public Skin? Current { get; private set; }
+
+    /// <summary>OS に従うときにライト側で使うスキン（<c>skins/base</c> や <c>skins/light</c> の上書きを含む）。</summary>
+    public Skin LightFallback { get; private set; }
+
+    /// <summary>OS に従うときにダーク側で使うスキン（<c>skins/base</c> や <c>skins/dark</c> の上書きを含む）。</summary>
+    public Skin DarkFallback { get; private set; }
 
     /// <summary>スキンが変わった。UI スレッドで呼ぶ。</summary>
     public event Action? Changed;
@@ -78,6 +86,8 @@ public sealed class SkinService : IDisposable
         var nextId = _settings.CurrentValue.Skin;
         var skinChanged = !nextId.Equals(_id, StringComparison.OrdinalIgnoreCase);
         _id = nextId;
+        LightFallback = LoadOrBuiltIn(SkinCatalog.Light, SkinBase.Light);
+        DarkFallback = LoadOrBuiltIn(SkinCatalog.Dark, SkinBase.Dark);
         Current = Load(_id);
         UpdateWatchedDirectories(skinChanged);
         ApplyThemeVariant();
@@ -86,29 +96,41 @@ public sealed class SkinService : IDisposable
 
     private void UpdateWatchedDirectories(bool skinChanged)
     {
-        if (_id.Length == 0)
-        {
-            _watchedDirectories = [];
-            return;
-        }
         // 編集中の一時的な構文エラーで読み込みに失敗したときは、親スキンの監視対象を落とさない
-        if (Current is null && !skinChanged && _watchedDirectories.Length > 0)
+        if (_id.Length > 0 && Current is null && !skinChanged && _watchedDirectories.Length > 0)
         {
             return;
         }
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            Path.Combine(Catalog.Directory, _id),
+            Path.Combine(Catalog.Directory, SkinCatalog.Base),
         };
-        if (Current is not null)
+        if (_id.Length == 0)
         {
-            foreach (var dir in Current.SourceDirectories)
+            foreach (var dir in LightFallback.SourceDirectories)
+            {
+                directories.Add(dir);
+            }
+            foreach (var dir in DarkFallback.SourceDirectories)
             {
                 directories.Add(dir);
             }
         }
+        else
+        {
+            directories.Add(Path.Combine(Catalog.Directory, _id));
+            if (Current is not null)
+            {
+                foreach (var dir in Current.SourceDirectories)
+                {
+                    directories.Add(dir);
+                }
+            }
+        }
         _watchedDirectories = [.. directories];
     }
+
+    private Skin LoadOrBuiltIn(string id, SkinBase fallback) => Load(id) ?? SkinCatalog.BuiltIn(fallback);
 
     private bool IsWatchedPath(string fullPath)
     {

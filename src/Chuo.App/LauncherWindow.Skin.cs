@@ -63,10 +63,20 @@ public sealed partial class LauncherWindow
         return control;
     }
 
+    private SkinService _skins = null!;
+
     private void AttachSkins(SkinService skins)
     {
+        _skins = skins;
         ApplySkin(skins.Current);
         skins.Changed += () => ApplySkin(skins.Current);
+        ActualThemeVariantChanged += (_, _) =>
+        {
+            if (_skins.Current is null)
+            {
+                ApplySkin(null);
+            }
+        };
         _skinRoot.PropertyChanged += (_, e) =>
         {
             if (e.Property == BoundsProperty)
@@ -89,13 +99,15 @@ public sealed partial class LauncherWindow
         }));
     }
 
-    /// <summary>スキンを反映する。null なら OS のライト／ダークに従い、同梱のライトとダークを使い分ける。UI スレッドで呼ぶ。</summary>
+    /// <summary>スキンを反映する。null なら OS のライト／ダークに従い、ライトとダークのスキン（base の上書きを含む）を使い分ける。UI スレッドで呼ぶ。</summary>
     private void ApplySkin(Skin? skin)
     {
-        Resources.ThemeDictionaries[ThemeVariant.Light] = CreateResources(skin ?? SkinCatalog.BuiltIn(SkinBase.Light));
-        Resources.ThemeDictionaries[ThemeVariant.Dark] = CreateResources(skin ?? SkinCatalog.BuiltIn(SkinBase.Dark));
+        var light = skin ?? _skins.LightFallback;
+        var dark = skin ?? _skins.DarkFallback;
+        Resources.ThemeDictionaries[ThemeVariant.Light] = CreateResources(light);
+        Resources.ThemeDictionaries[ThemeVariant.Dark] = CreateResources(dark);
 
-        var current = skin ?? SkinCatalog.BuiltIn(SkinBase.Light);
+        var current = skin ?? (ActualThemeVariant == ThemeVariant.Dark ? dark : light);
         Width = current.Width;
         if (current.FontFamily is { Length: > 0 } family)
         {
@@ -105,7 +117,7 @@ public sealed partial class LauncherWindow
         {
             ClearValue(FontFamilyProperty);
         }
-        if (skin?.Colors.Background is { } background)
+        if (current.Colors.Background is { } background)
         {
             Background = new SolidColorBrush(Color.Parse(background));
         }
@@ -117,7 +129,7 @@ public sealed partial class LauncherWindow
         // スキンが背景を決めたら、一覧の背景を透明にしてそれを見せる
         foreach (var list in new[] { _results, _panel })
         {
-            if (skin is { Colors.Background: not null } or { BackgroundImagePath: not null })
+            if (current is { Colors.Background: not null } or { BackgroundImagePath: not null })
             {
                 list.Background = Brushes.Transparent;
             }
@@ -128,12 +140,12 @@ public sealed partial class LauncherWindow
         }
 
         var previous = _skinImage;
-        _skinImage = LoadImage(skin);
+        _skinImage = LoadImage(current);
         _skinRoot.Background = _skinImage is null
             ? null
             : new ImageBrush(_skinImage)
             {
-                Stretch = skin!.BackgroundImageStretch switch
+                Stretch = current.BackgroundImageStretch switch
                 {
                     SkinImageStretch.Uniform => Stretch.Uniform,
                     SkinImageStretch.Fill => Stretch.Fill,
@@ -141,7 +153,7 @@ public sealed partial class LauncherWindow
                     _ => Stretch.UniformToFill,
                 },
                 AlignmentY = AlignmentY.Top,
-                Opacity = skin.BackgroundImageOpacity,
+                Opacity = current.BackgroundImageOpacity,
             };
         previous?.Dispose();
         // 文字の大きさが変わったかもしれないので、行の高さを測り直す
